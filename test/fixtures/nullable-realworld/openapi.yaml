@@ -51,3 +51,32 @@ components:
           nullable: true
           items:
             type: string
+        manager:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/Profile"
+        contact:
+          nullable: true
+          anyOf:
+            - type: string
+              format: email
+            - type: integer
+        handle:
+          nullable: true
+          oneOf:
+            - type: string
+            - type: integer
+        visibility:
+          type: string
+          nullable: true
+          enum:
+            - public
+            - private
+        stopSequences:
+          nullable: true
+          default: null
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string

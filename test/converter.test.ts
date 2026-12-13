@@ -916,6 +916,40 @@ components:
     }
   });
 
+  it("accepts null for OpenAPI 3.0 nullable composition and enum schemas", async () => {
+    const document = await loadOpenApiDocument(join("test", "fixtures", "nullable-realworld", "openapi.yaml"));
+    const result = convertOpenApiToZod(document, { outputMode: "singleFile", outputFileName: "nullable.ts" });
+    const dir = await mkdtemp(join(process.cwd(), ".generated-"));
+    const runnerFile = join(dir, "run.ts");
+
+    try {
+      await writeFile(join(dir, "nullable.ts"), result.outputs[0].contents, "utf8");
+      await writeFile(
+        runnerFile,
+        `
+        import { ProfilePatchSchema } from "./nullable.js";
+
+        const nulls = { contact: null, handle: null, manager: null, visibility: null, stopSequences: null };
+        const checks = [
+          ProfilePatchSchema.safeParse(nulls).success,
+          ProfilePatchSchema.parse({}).stopSequences === null,
+          ProfilePatchSchema.safeParse({ manager: { id: "1", displayName: "Ada" }, visibility: "public" }).success,
+          !ProfilePatchSchema.safeParse({ visibility: "secret" }).success,
+        ];
+
+        if (checks.some((check) => !check)) {
+          throw new Error("Nullable validation failed");
+        }
+      `,
+        "utf8",
+      );
+
+      await execFileAsync("bun", [runnerFile]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("runtime-validates real-world polymorphism helpers", async () => {
     const document = await loadOpenApiDocument(join("test", "fixtures", "polymorphism-realworld", "openapi.yaml"));
     const result = convertOpenApiToZod(document, {

@@ -72,21 +72,23 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
   }
 
   if (Array.isArray(object.oneOf)) {
-    return applyDefault(convertUnion(object.oneOf, context, "oneOf"), object, context);
+    return applyDefault(applyNullable(convertUnion(object.oneOf, context, "oneOf"), object), object, context);
   }
   if (Array.isArray(object.anyOf)) {
-    return applyDefault(convertUnion(object.anyOf, context, "anyOf"), object, context);
+    return applyDefault(applyNullable(convertUnion(object.anyOf, context, "anyOf"), object), object, context);
   }
   if (Array.isArray(object.allOf)) {
-    return applyDefault(convertAllOf(object.allOf, context), object, context);
+    return applyDefault(applyNullable(convertAllOf(object.allOf, context), object), object, context);
   }
 
   if (Object.hasOwn(object, "const")) {
-    return applyDefault(literalExpression(object.const, context, "unsafe.literal") ?? "z.unknown()", object, context);
+    const literal = literalExpression(object.const, context, "unsafe.literal") ?? "z.unknown()";
+    return applyDefault(applyNullable(literal, object), object, context);
   }
 
   if (Array.isArray(object.enum)) {
-    return applyDefault(convertEnum(object.enum, context), object, context);
+    const expression = convertEnum(object.enum, context);
+    return applyDefault(object.enum.includes(null) ? expression : applyNullable(expression, object), object, context);
   }
 
   const { types, nullable } = normalizeType(object, context);
@@ -840,14 +842,11 @@ function convertRef(ref: string, schema: Record<string, unknown>, context: Conve
   const edge = `${context.componentName ?? ""}->${target}`;
   const currentOrder = context.componentName ? (context.names.order.get(context.componentName) ?? 0) : 0;
   const targetOrder = context.names.order.get(target) ?? 0;
-  let expression =
+  const expression =
     context.componentName && (context.cycles.has(edge) || targetOrder > currentOrder)
       ? `z.lazy(() => ${targetName})`
       : targetName;
-  if (schema.nullable === true) {
-    expression += ".nullable()";
-  }
-  return expression;
+  return applyNullable(expression, schema);
 }
 
 // An edge from->to is part of a cycle exactly when `from` and `to` sit in the same
@@ -980,6 +979,12 @@ function computeStronglyConnectedComponents(graph: Map<string, Set<string>>): Ma
   }
 
   return sccId;
+}
+
+// OpenAPI 3.0.3 limits `nullable` to schemas with an explicit `type`, but real specs (and most
+// tooling) use `nullable: true` beside allOf/anyOf/oneOf/enum to mean "or null"; honor that intent.
+function applyNullable(expression: string, schema: Record<string, unknown>): string {
+  return schema.nullable === true ? `${expression}.nullable()` : expression;
 }
 
 function applyDefault(expression: string, schema: Record<string, unknown>, context: ConvertContext): string {
