@@ -6,19 +6,19 @@
   "author": "Justice O.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/justiceo/openapi-zod.git"
+    "url": "git+https://github.com/justiceo/sdksmith.git"
   },
   "bugs": {
-    "url": "https://github.com/justiceo/openapi-zod/issues"
+    "url": "https://github.com/justiceo/sdksmith/issues"
   },
-  "homepage": "https://github.com/justiceo/openapi-zod#readme",
+  "homepage": "https://github.com/justiceo/sdksmith#readme",
   "keywords": ["openapi", "zod", "typescript", "codegen", "schema", "validation"],
   "engines": {
     "node": ">=20"
   },
   "type": "module",
   "bin": {
-    "sdksmith": "./dist/cli.js"
+    "sdksmith": "dist/cli.js"
   },
   "exports": {
     ".": {
