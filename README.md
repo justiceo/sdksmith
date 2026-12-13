@@ -1,6 +1,6 @@
 # sdksmith
 
-Convert OpenAPI 3.0.x and 3.1.x documents into Zod 4 validators, inferred TypeScript types, operation metadata, route maps, an optional typed client SDK, an optional typed server stub, reusable component validators, security credential validators, and document metadata.
+Convert OpenAPI 3.0.x and 3.1.x documents into Zod 4 validators, inferred TypeScript types, operation metadata, route maps, an optional typed client SDK, an optional typed server stub, an optional MCP server (with a Cloudflare Workers entry point), reusable component validators, security credential validators, and document metadata.
 
 The package exposes a pure library API and a thin CLI. The library returns generated files in memory; the CLI owns reading OpenAPI files and writing generated TypeScript.
 
@@ -47,6 +47,8 @@ Useful flags:
 --no-metadata               Skip document metadata export.
 --include-client            Emit a typed fetch-based client SDK (api/client.ts).
 --include-server            Emit a typed server stub with handler registration and test helpers (api/server.ts).
+--include-mcp               Emit an MCP server exposing each operation as a tool (api/mcp.ts; implies the client).
+--include-mcp-worker        Also emit a Cloudflare Workers entry point for the MCP server (api/mcp-worker.ts).
 --single-file               Emit schemas.ts instead of api/schema.ts, api/operations.ts, and api/router.ts.
 --strict-objects            Generate strict object schemas where possible.
 --media-type <value>        Include an additional request/response media type. Repeatable.
@@ -207,6 +209,84 @@ expect(await server.inject("getUser")).toMatchObject({ status: 200 });
 expect((await server.inject("getUser", { params: { userId: "not-a-uuid" } })).status).toBe(400);
 ```
 
+Pass `includeMcp: true` (or `--include-mcp` on the CLI) to emit `api/mcp.ts`, a [Model Context Protocol](https://modelcontextprotocol.io) server that exposes every operation as a tool for AI clients (Claude, Cursor, ...). Tool arguments are flat: each OpenAPI parameter is an argument named as in the document, and the request body is `body` (`getPetById({ petId: 5 })`). A parameter name used in two locations, or a parameter named `body`, gets its location as a prefix (`path_id`, `query_id`). The input schema comes from the operation's Zod request schemas through `z.toJSONSchema`. When every documented 2xx response has an `application/json` schema, the tool declares it as `outputSchema` and successful calls return the response as `structuredContent` (an `outputSchema` larger than 32 KB is left out of `tools/list`, but results still carry `structuredContent`). The tool's description comes from the operation's `summary`/`description`, and read-only/destructive/idempotent hints come from the HTTP method. Tool calls validate their arguments, drop any keys the operation doesn't declare, and then call the API through the generated client, so `includeMcp` also emits `api/client.ts`. Headers you set in `createMcpServer({ headers })` take precedence over header arguments from the model. The generated server has no dependencies beyond `zod`:
+
+```ts
+import { createMcpServer } from "./api/mcp.js";
+
+const mcp = createMcpServer({
+  baseUrl: "https://api.example.com", // defaults to the document's first absolute server URL
+  bearerToken: process.env.API_TOKEN, // sent only to operations that declare `security`; also: fetch, headers
+  tools: ["getUser", "listUsers"], // optional allowlist of operations
+  mode: "tools", // or "discovery" for large APIs (see below)
+});
+
+// Stateless Streamable HTTP on any Fetch-API runtime (Bun.serve, Deno.serve, Hono, ...):
+Bun.serve({ fetch: (request) => mcp.fetch(request) });
+
+// Or any other transport (stdio, ...): one JSON-RPC message in, its response out.
+const _meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
+const response = await mcp.handle({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta } });
+```
+
+Invalid arguments, non-2xx upstream responses, and 2xx responses that are undocumented or don't match their documented schema come back as tool results with `isError: true`, so the model can see what went wrong and correct itself. Requests that carry an `Origin` header are rejected unless the origin is in `allowedOrigins`, which protects against DNS rebinding; allowed origins get CORS headers and preflight answers. Tools send JSON bodies, as the first JSON media type (`application/json` or `+json`) listed in `mediaTypes` that the operation accepts. If the operation accepts none of those, the operation gets no tool when its body is required or it is a `POST`, `PUT` or `PATCH`, since sending it without the body would run the mutation without the caller's data. Otherwise (for example a `GET` or `DELETE` with an optional form body) the tool leaves the body out. Either way there is an `unsupported.mcpRequestBody` warning. The server speaks MCP `2026-07-28` only, the stateless revision: it answers `server/discover`, `tools/list` and `tools/call`, and every request must carry the protocol version and client capabilities in `_meta`. Over HTTP it also checks the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers against the body (`400`, `-32020` on a mismatch). Clients of earlier revisions get `-32022` (unsupported protocol version) listing `2026-07-28`, including in answer to `initialize`. `server/discover` and `tools/list` results may be cached for `cacheTtlMs` (default 300000) by any cache, since the tool list doesn't depend on the caller. There are no sessions, batches or server-to-client streams.
+
+Use the `x-mcp` extension in the OpenAPI document to choose which operations become tools and to adjust them:
+
+```yaml
+x-mcp: false # root: hide every operation unless a path or operation opts in
+paths:
+  /users/{userId}:
+    x-mcp: true # path item: applies to all its operations
+    get:
+      operationId: getUser
+      x-mcp: # operation: a boolean, or an object that overrides the tool
+        name: get_user # tool name (1-128 of A-Z a-z 0-9 _ - .)
+        title: Get a user
+        description: Look up a user by ID. Prefer this over listUsers when you know the ID.
+        annotations: { readOnlyHint: true, openWorldHint: false } # merged over the method-derived hints
+    delete:
+      operationId: deleteUser
+      x-mcp: false
+```
+
+A boolean works at the root, on a path item, or on an operation, and the most specific one wins; without any, every operation gets a tool. The object form goes on operations, and its optional `enabled` acts like the boolean (without it, the operation inherits from its path or the root). An x-mcp `description` replaces the generated one exactly as written, and `name` also renames the operation in discovery mode and in the `tools` allowlist. A root `x-mcp` object is ignored, because Redocly uses that for documenting MCP servers; any other non-boolean root value is an error. Tool names stay unique: a clash gets a `_2`, `_3` suffix and a `name.collision` warning. Malformed values are reported as `invalid.mcpExtension` errors, and unknown keys as `unsupported.mcpExtension` warnings.
+
+By default the server lists one tool per operation, and every tool's schema goes into the model's context. For an API with hundreds of operations, that is hundreds of kilobytes before the model does anything. For large APIs, `mode: "discovery"` lists three tools instead and lets the model find what it needs:
+
+- `search_operations({ query?, limit? })` returns matching operation names, methods, paths and summaries, ranked by matches in the operation name, path, tags, method and description ("create invoice" finds `POST /invoices`). It returns up to `limit` results (default 20, max 100), plus `total`, the number of matching operations. An empty query matches every operation.
+- `describe_operation({ name })` returns the operation's description, hints, input JSON Schema and, when documented, its output JSON Schema.
+- `call_operation({ name, arguments })` validates the arguments against that schema and calls the API, exactly like the operation's own tool would.
+
+The `tools` allowlist applies in both modes. Discovery mode also sends default `instructions` in `server/discover` that explain the three tools, unless you pass your own.
+
+Pass `includeMcpWorker: true` (or `--include-mcp-worker`) to also emit `api/mcp-worker.ts`, a Cloudflare Workers entry point that serves the MCP server at `/mcp`. It reads these bindings:
+
+| Binding | Purpose |
+| --- | --- |
+| `API_BASE_URL` | Upstream API base URL (default: the document's server URL). |
+| `API_TOKEN` | Bearer token sent to the upstream API. Requires `MCP_AUTH_TOKEN`; without it the worker answers `500` rather than let anonymous callers use the token. |
+| `MCP_AUTH_TOKEN` | If set, callers must send `Authorization: Bearer <MCP_AUTH_TOKEN>`. |
+| `MCP_ALLOWED_ORIGINS` | Comma-separated browser origins to allow. |
+| `MCP_TOOL_MODE` | `discovery` to serve the three discovery tools instead of one tool per operation. |
+
+If neither token is set, the caller's own bearer token is forwarded to the API, so each user brings their own credentials. As with the generated client, `bearerToken` (and so `API_TOKEN` or a forwarded caller token) is sent only to operations that declare `security`; set other credentials through `headers`. To deploy:
+
+```jsonc
+// wrangler.jsonc
+{ "name": "my-api-mcp", "main": "api/mcp-worker.ts", "compatibility_date": "2026-12-01", "vars": { "API_BASE_URL": "https://api.example.com" } }
+```
+
+```sh
+npm install zod
+npx wrangler secret put API_TOKEN
+npx wrangler secret put MCP_AUTH_TOKEN
+npx wrangler deploy
+claude mcp add --transport http my-api https://my-api-mcp.<account>.workers.dev/mcp --header "Authorization: Bearer <MCP_AUTH_TOKEN>"
+```
+
+The worker supports static bearer tokens only. Clients that require OAuth (such as claude.ai custom connectors) need an OAuth layer in front of it, for example `@cloudflare/workers-oauth-provider`.
+
 Pass `outputMode: "singleFile"` (or `--single-file` on the CLI) to combine these into one `schemas.ts` file instead.
 
 Exact output depends on the OpenAPI document and selected options. Component names, reusable components, paths, and operations are sorted for deterministic generation.
@@ -226,6 +306,8 @@ Exact output depends on the OpenAPI document and selected options. Component nam
 | `includeRouteMap` | `true` |
 | `includeClient` | `false` |
 | `includeServer` | `false` (requires `includeRouteMap`) |
+| `includeMcp` | `false` (implies `includeClient`) |
+| `includeMcpWorker` | `false` (implies `includeMcp`) |
 | `includeOperationTypes` | `true` |
 | `includeSecurityValidators` | `true` |
 | `includeDocumentMetadata` | `true` |
@@ -316,6 +398,7 @@ OpenAPI document surfaces:
 | Deprecated operations/components | exact | Included by default; can be skipped with `includeDeprecated: false`. |
 | Outbound client SDK (`includeClient`) | exact/metadata-only | Opt-in `api/client.ts`; only `application/json` request/response bodies are serialized/parsed automatically. |
 | Server stub (`includeServer`) | exact/metadata-only | Opt-in `api/server.ts`; dispatches through `getRoute`, JSON bodies only; examples are synthesized best-effort where the document has none. |
+| MCP server (`includeMcp`, `includeMcpWorker`) | exact/metadata-only | Opt-in `api/mcp.ts` and `api/mcp-worker.ts`; one tool per operation with flat arguments and documented output schemas, calls go through the generated client (JSON bodies only); MCP `2026-07-28` only, over stateless Streamable HTTP. |
 
 JSON Schema and OpenAPI schema keywords:
 

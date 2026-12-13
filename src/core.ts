@@ -12,6 +12,8 @@ export interface ConvertOpenApiToZodOptions {
   includeRouteMap?: boolean;
   includeClient?: boolean;
   includeServer?: boolean;
+  includeMcp?: boolean;
+  includeMcpWorker?: boolean;
   includeOperationTypes?: boolean;
   includeSecurityValidators?: boolean;
   includeDocumentMetadata?: boolean;
@@ -99,6 +101,8 @@ export function resolveOptions(options: ConvertOpenApiToZodOptions): ResolvedOpt
     includeRouteMap: options.includeRouteMap ?? true,
     includeClient: options.includeClient ?? false,
     includeServer: options.includeServer ?? false,
+    includeMcp: options.includeMcp ?? false,
+    includeMcpWorker: options.includeMcpWorker ?? false,
     includeOperationTypes: options.includeOperationTypes ?? true,
     includeSecurityValidators: options.includeSecurityValidators ?? true,
     includeDocumentMetadata: options.includeDocumentMetadata ?? true,

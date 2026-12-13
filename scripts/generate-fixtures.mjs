@@ -53,6 +53,10 @@ async function main() {
       const withServer = convertOpenApiToZod(document, { includeServer: true });
       const serverOutput = withServer.outputs.find((output) => output.path === "api/server.ts");
       await writeFile(join(dir, "expected-server.ts"), serverOutput.contents, "utf8");
+
+      const withMcp = convertOpenApiToZod(document, { includeMcp: true });
+      const mcpOutput = withMcp.outputs.find((output) => output.path === "api/mcp.ts");
+      await writeFile(join(dir, "expected-mcp.ts"), mcpOutput.contents, "utf8");
     }
 
     await writeFile(join(dir, "diagnostics.json"), `${JSON.stringify(multiFile.diagnostics, null, 2)}\n`, "utf8");

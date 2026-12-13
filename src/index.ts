@@ -11,6 +11,8 @@ import {
 } from "./core.js";
 import { type ConversionDiagnostic, diagnostic } from "./diagnostics.js";
 import { asRecord, buildNames, customFormatImportLines, escapePointer, helperCode, usedIdentifiers } from "./emit.js";
+import { convertMcpFunctions, mcpWorkerLines } from "./mcp.js";
+import { mcpHelperCode } from "./mcp-helper.js";
 import { convertOperations } from "./operations.js";
 import { routeHelperCode } from "./route-helper.js";
 import { componentHasCycle, convertSchema, findCycleEdges } from "./schema.js";
@@ -145,6 +147,14 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
       message: "The server stub dispatches through the route map; enable includeRouteMap to generate it.",
     });
   }
+  // The MCP server calls the API through the generated client, so it brings the client along.
+  const includeMcp = resolved.includeMcp || resolved.includeMcpWorker;
+  const includeClient = resolved.includeClient || includeMcp;
+  const mcp = includeMcp
+    ? convertMcpFunctions(operations, documentObject, { options: resolved, diagnostics })
+    : undefined;
+  const mcpLines = () => [...mcpHelperCode(), ...(mcp?.lines ?? [])];
+
   const serverShared = { components: asRecord(documentObject?.components) ?? {}, schemas, options: resolved };
 
   if (resolved.outputMode === "singleFile") {
@@ -162,11 +172,16 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
       lines.push(...convertServerFunctions(operations, serverShared).lines);
     }
 
-    if (resolved.includeClient) {
+    if (includeClient) {
       const clientFunctions = convertClientFunctions(operations, { options: resolved, diagnostics });
       lines.push("");
       lines.push(...clientHelperCode());
       lines.push(...clientFunctions.lines);
+    }
+
+    if (includeMcp) {
+      lines.push("");
+      lines.push(...mcpLines());
     }
 
     if (helpers.size > 0) {
@@ -178,15 +193,20 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
       lines.splice(1, 0, ...customFormatLines);
     }
 
-    return {
-      outputs: [
-        {
-          path: resolved.outputFileName,
-          contents: `${generatedBanner}\n\n${lines.join("\n")}\n`,
-        },
-      ],
-      diagnostics,
-    };
+    const singleFileOutputs: GeneratedOutput[] = [
+      { path: resolved.outputFileName, contents: `${generatedBanner}\n\n${lines.join("\n")}\n` },
+    ];
+    if (resolved.includeMcpWorker) {
+      const slash = resolved.outputFileName.lastIndexOf("/");
+      const dir = resolved.outputFileName.slice(0, slash + 1);
+      const module = `./${resolved.outputFileName.slice(slash + 1).replace(/\.[cm]?tsx?$/, "")}`;
+      singleFileOutputs.push({
+        path: `${dir}mcp-worker.ts`,
+        contents: `${generatedBanner}\n\n${mcpWorkerLines(module).join("\n")}\n`,
+      });
+    }
+
+    return { outputs: singleFileOutputs, diagnostics };
   }
 
   const schemaOutputLines = ['import * as z from "zod";'];
@@ -252,7 +272,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     outputs.push({ path: "api/server.ts", contents: `${generatedBanner}\n\n${serverLines.join("\n")}\n` });
   }
 
-  if (resolved.includeClient) {
+  if (includeClient) {
     const clientFunctions = convertClientFunctions(operations, { options: resolved, diagnostics });
     const clientBodyLines = [...clientHelperCode(), ...clientFunctions.lines];
     const clientLines = ['import * as z from "zod";'];
@@ -261,6 +281,26 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     }
     clientLines.push(...clientBodyLines);
     outputs.push({ path: "api/client.ts", contents: `${generatedBanner}\n\n${clientLines.join("\n")}\n` });
+  }
+
+  if (includeMcp) {
+    const mcpOutputLines = ['import * as z from "zod";'];
+    const mcpExportNames = mcp?.exportNames ?? [];
+    if (mcpExportNames.length > 0) {
+      mcpOutputLines.push(`import { ${mcpExportNames.join(", ")} } from "./operations";`);
+    }
+    mcpOutputLines.push(
+      'import { clientRequest, type ClientConfig, type ClientOperationInput, type ClientOperationShape } from "./client";',
+    );
+    mcpOutputLines.push(...mcpLines());
+    outputs.push({ path: "api/mcp.ts", contents: `${generatedBanner}\n\n${mcpOutputLines.join("\n")}\n` });
+  }
+
+  if (resolved.includeMcpWorker) {
+    outputs.push({
+      path: "api/mcp-worker.ts",
+      contents: `${generatedBanner}\n\n${mcpWorkerLines("./mcp").join("\n")}\n`,
+    });
   }
 
   return { outputs, diagnostics };

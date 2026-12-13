@@ -58,6 +58,17 @@ ownership and testability, not a change in generation strategy.
   - Emits the per-document part of `api/server.ts`: the `serverOperations` map,
     `serverExamples`, and `createServer()`.
 
+- `mcp-helper.ts`
+  - Generated MCP server runtime source for protocol 2026-07-28 (`mcpCreate`: per-request `_meta`
+    checks, `server/discover`, Streamable HTTP `fetch` with routing-header checks, flat tool
+    arguments mapped back to request parts, input/output schemas via `z.toJSONSchema`, calls
+    through the generated `clientRequest`). Emitted into generated output, not executed by the
+    converter.
+
+- `mcp.ts`
+  - Emits the per-document part of `api/mcp.ts` (`mcpTools`, `mcpServerInfo`,
+    `mcpDefaultBaseUrl`, `createMcpServer()`) and the `api/mcp-worker.ts` Workers entry point.
+
 - `examples.ts`
   - Builds example requests and responses for operations from explicit OpenAPI
     examples, or synthesizes them from schemas. Used by `server.ts`.
@@ -106,6 +117,7 @@ converter state in `core.ts`.
 - New operation/path/request/response metadata behavior: `operations.ts`.
 - Changes to generated route matching/runtime validation: `route-helper.ts`.
 - Changes to the generated server stub runtime: `server-helper.ts`; example synthesis: `examples.ts`.
+- Changes to the generated MCP server runtime: `mcp-helper.ts`; tool metadata and the Workers entry: `mcp.ts`.
 - New formatting, naming, literal, or pointer helper: `emit.ts`.
 - New public option or result shape: `index.ts` plus shared support in `core.ts`.
 - New CLI flag: `cli.ts`, then wire through public options if needed.

@@ -17,6 +17,8 @@ interface CliOptions {
   noRouteMap: boolean;
   includeClient: boolean;
   includeServer: boolean;
+  includeMcp: boolean;
+  includeMcpWorker: boolean;
   noOperationTypes: boolean;
   noSecurityValidators: boolean;
   noMetadata: boolean;
@@ -49,6 +51,8 @@ Options:
   --no-route-map              Skip the aggregate routes export.
   --include-client            Emit a typed fetch-based client SDK (api/client.ts).
   --include-server            Emit a typed server stub with handler registration and test helpers (api/server.ts).
+  --include-mcp               Emit an MCP server exposing each operation as a tool (api/mcp.ts; implies the client).
+  --include-mcp-worker        Also emit a Cloudflare Workers entry point for the MCP server (api/mcp-worker.ts).
   --no-operation-types        Skip inferred operation request and response types.
   --no-security-validators    Skip security credential validators.
   --no-metadata               Skip document metadata export.
@@ -96,6 +100,8 @@ function parseArgs(argv: string[]): ParsedCli {
     noRouteMap: false,
     includeClient: false,
     includeServer: false,
+    includeMcp: false,
+    includeMcpWorker: false,
     noOperationTypes: false,
     noSecurityValidators: false,
     noMetadata: false,
@@ -151,6 +157,12 @@ function parseArgs(argv: string[]): ParsedCli {
         break;
       case "--include-server":
         options.includeServer = true;
+        break;
+      case "--include-mcp":
+        options.includeMcp = true;
+        break;
+      case "--include-mcp-worker":
+        options.includeMcpWorker = true;
         break;
       case "--no-operation-types":
         options.noOperationTypes = true;
@@ -235,6 +247,8 @@ async function main(): Promise<void> {
     includeRouteMap: !cliOptions.noRouteMap,
     includeClient: cliOptions.includeClient,
     includeServer: cliOptions.includeServer,
+    includeMcp: cliOptions.includeMcp,
+    includeMcpWorker: cliOptions.includeMcpWorker,
     includeOperationTypes: !cliOptions.noOperationTypes,
     includeSecurityValidators: !cliOptions.noSecurityValidators,
     includeDocumentMetadata: !cliOptions.noMetadata,

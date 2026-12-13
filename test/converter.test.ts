@@ -93,6 +93,169 @@ describe("fixture conversion", () => {
     });
   }
 
+  for (const fixture of clientFixtures) {
+    it(`matches ${fixture} api/mcp.ts when includeMcp is true`, async () => {
+      const document = await loadOpenApiDocument(join("test", "fixtures", fixture, "openapi.yaml"));
+      const expectedMcp = `${(await readFixture(fixture, "expected-mcp.ts")).trimEnd()}\n`;
+
+      const result = convertOpenApiToZod(document, { includeMcp: true });
+
+      expect(result.outputs.find((output) => output.path === "api/mcp.ts")?.contents).toEqual(expectedMcp);
+      expect(result.outputs.some((output) => output.path === "api/client.ts")).toBe(true);
+      expect(result.outputs.some((output) => output.path === "api/mcp-worker.ts")).toBe(false);
+    });
+  }
+
+  it("omits MCP outputs by default and emits the worker with includeMcpWorker", async () => {
+    const document = await loadOpenApiDocument(join("test", "fixtures", "operations", "openapi.yaml"));
+
+    const paths = (options: Parameters<typeof convertOpenApiToZod>[1]) =>
+      convertOpenApiToZod(document, options).outputs.map((output) => output.path);
+
+    expect(paths({})).not.toContain("api/mcp.ts");
+    expect(paths({ includeMcpWorker: true })).toEqual(
+      expect.arrayContaining(["api/client.ts", "api/mcp.ts", "api/mcp-worker.ts"]),
+    );
+    expect(paths({ outputMode: "singleFile", outputFileName: "gen/api.ts", includeMcpWorker: true })).toEqual([
+      "gen/api.ts",
+      "gen/mcp-worker.ts",
+    ]);
+    const worker = convertOpenApiToZod(document, {
+      outputMode: "singleFile",
+      outputFileName: "gen/api.ts",
+      includeMcpWorker: true,
+    }).outputs[1].contents;
+    expect(worker).toContain('import { createMcpServer } from "./api";');
+  });
+
+  it("skips MCP tools for mutations whose body has no JSON media type", async () => {
+    const document = await loadOpenApiDocument(join("test", "fixtures", "petstore", "openapi.yaml"));
+
+    const result = convertOpenApiToZod(document, { includeMcp: true });
+
+    // uploadFile POSTs an optional octet-stream body; a tool without it would upload nothing.
+    const mcp = result.outputs.find((output) => output.path === "api/mcp.ts")?.contents ?? "";
+    expect(mcp).not.toContain("uploadFileOperation");
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({
+        code: "unsupported.mcpRequestBody",
+        path: "#/paths/~1pet~1{petId}~1uploadImage/post/requestBody",
+        message: expect.stringContaining("gets no tool"),
+      }),
+    );
+  });
+
+  it("reports malformed x-mcp values and ignores a root x-mcp object", async () => {
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "Ext", version: "1.0.0" },
+      // Redocly's x-mcp documents MCP servers; it isn't a filter.
+      "x-mcp": { servers: [{ url: "https://mcp.example.test" }] },
+      paths: {
+        "/a": {
+          "x-mcp": "yes",
+          get: {
+            operationId: "getA",
+            "x-mcp": {
+              name: "has space",
+              title: "",
+              annotations: { readOnlyHint: "yes", fooHint: true },
+              color: "red",
+            },
+            responses: { "204": { description: "OK" } },
+          },
+          post: { operationId: "postA", "x-mcp": 1, responses: { "204": { description: "OK" } } },
+        },
+      },
+    };
+
+    const result = convertOpenApiToZod(document, { includeMcp: true });
+
+    const mcp = result.outputs.find((output) => output.path === "api/mcp.ts")?.contents ?? "";
+    expect(mcp).toContain("getA: {");
+    expect(mcp).toContain("postA: {");
+    const reported = result.diagnostics
+      .filter((item) => item.code.endsWith("mcpExtension"))
+      .map((item) => [item.level, item.code, item.path]);
+    expect(reported).toEqual([
+      ["error", "invalid.mcpExtension", "#/paths/~1a/x-mcp"],
+      ["error", "invalid.mcpExtension", "#/paths/~1a/get/x-mcp/name"],
+      ["error", "invalid.mcpExtension", "#/paths/~1a/get/x-mcp/title"],
+      ["error", "invalid.mcpExtension", "#/paths/~1a/get/x-mcp/annotations/readOnlyHint"],
+      ["error", "invalid.mcpExtension", "#/paths/~1a/get/x-mcp/annotations/fooHint"],
+      ["warning", "unsupported.mcpExtension", "#/paths/~1a/get/x-mcp/color"],
+      ["error", "invalid.mcpExtension", "#/paths/~1a/post/x-mcp"],
+    ]);
+  });
+
+  it("reports a root x-mcp that is neither a boolean nor an object", async () => {
+    for (const value of ["false", 0]) {
+      const document = {
+        openapi: "3.1.0",
+        info: { title: "Ext", version: "1.0.0" },
+        "x-mcp": value,
+        paths: { "/a": { get: { operationId: "getA", responses: { "204": { description: "OK" } } } } },
+      };
+
+      const result = convertOpenApiToZod(document, { includeMcp: true });
+
+      expect(result.diagnostics).toContainEqual(
+        expect.objectContaining({ level: "error", code: "invalid.mcpExtension", path: "#/x-mcp" }),
+      );
+    }
+  });
+
+  it("keeps x-mcp tool names unique and rejects __proto__", async () => {
+    const operation = (operationId: string, name: string) => ({
+      operationId,
+      "x-mcp": { name },
+      responses: { "204": { description: "OK" } },
+    });
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "Ext", version: "1.0.0" },
+      paths: {
+        "/a": { get: operation("one", "x"), put: operation("two", "x"), delete: operation("three", "x_2") },
+        "/b": { get: operation("four", "__proto__") },
+      },
+    };
+
+    const result = convertOpenApiToZod(document, { includeMcp: true });
+
+    const mcp = result.outputs.find((output) => output.path === "api/mcp.ts")?.contents ?? "";
+    const toolsBlock = mcp.slice(mcp.indexOf("export const mcpTools"), mcp.indexOf("satisfies Record"));
+    expect([...toolsBlock.matchAll(/^ {2}(\S+): \{$/gm)].map((match) => match[1])).toEqual([
+      "x",
+      "x_2",
+      "x_2_2",
+      "four",
+    ]);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "invalid.mcpExtension", path: "#/paths/~1b/get/x-mcp/name" }),
+    );
+  });
+
+  it("applies the CLI --include-mcp-worker flag", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sdksmith-"));
+
+    try {
+      await execFileAsync("bun", [
+        "src/cli.ts",
+        "--input",
+        join("test", "fixtures", "operations", "openapi.yaml"),
+        "--output",
+        dir,
+        "--include-mcp-worker",
+      ]);
+      expect(await readFile(join(dir, "api", "mcp.ts"), "utf8")).toContain("export function createMcpServer(");
+      expect(await readFile(join(dir, "api", "mcp-worker.ts"), "utf8")).toContain(
+        'import { createMcpServer } from "./mcp";',
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("omits api/server.ts unless includeServer is true", async () => {
     const document = await loadOpenApiDocument(join("test", "fixtures", "operations", "openapi.yaml"));
 
@@ -427,6 +590,14 @@ components:
               await writeFile(dependencyFile, output.contents, "utf8");
             }
           }
+        }
+
+        const withMcp = convertOpenApiToZod(document, { includeMcpWorker: true });
+        for (const output of withMcp.outputs) {
+          const generatedFile = join(dir, fixture, "mcp", output.path);
+          await mkdir(dirname(generatedFile), { recursive: true });
+          generatedFiles.push(generatedFile);
+          await writeFile(generatedFile, output.contents, "utf8");
         }
 
         const withServer = convertOpenApiToZod(document, { includeServer: true });
