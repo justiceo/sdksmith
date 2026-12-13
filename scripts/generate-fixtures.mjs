@@ -63,6 +63,24 @@ async function main() {
 
     console.log(`regenerated ${fixture}`);
   }
+
+  // Mirrors summarizeDiagnostics in test/realworld.test.ts.
+  const examples = (await readdir("examples", { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  const summary = {};
+  for (const name of examples) {
+    const document = await loadOpenApiDocument(join("examples", name, "openapi.yaml"));
+    const result = convertOpenApiToZod(document, { includeClient: true, includeServer: true, includeMcpWorker: true });
+    const counts = {};
+    for (const { level, code } of result.diagnostics) {
+      counts[`${level}:${code}`] = (counts[`${level}:${code}`] ?? 0) + 1;
+    }
+    summary[name] = Object.fromEntries(Object.entries(counts).sort(([left], [right]) => left.localeCompare(right)));
+  }
+  await writeFile(join("test", "realworld-diagnostics.json"), `${JSON.stringify(summary, null, 2)}\n`, "utf8");
+  console.log("regenerated test/realworld-diagnostics.json");
 }
 
 main();

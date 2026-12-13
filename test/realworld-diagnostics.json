@@ -1,0 +1,106 @@
+{
+  "godaddy": {
+    "warning:ambiguous.operationId": 13,
+    "warning:ambiguous.recordValue": 5,
+    "warning:ambiguous.type": 56,
+    "warning:unsafe.default": 1,
+    "warning:unsupported.format": 75
+  },
+  "instagram": {
+    "error:invalid.openapiVersion": 1,
+    "error:invalid.parameter": 55,
+    "error:invalid.securityScheme": 54,
+    "warning:ambiguous.operationId": 27,
+    "warning:empty.componentsSchemas": 1
+  },
+  "kubernetes": {
+    "error:invalid.openapiVersion": 1,
+    "error:invalid.parameter": 6407,
+    "error:invalid.securityScheme": 833,
+    "warning:empty.componentsSchemas": 1,
+    "warning:unsupported.externalRef": 382,
+    "warning:unsupported.parameterSerialization": 382
+  },
+  "lufthansa": {
+    "warning:ambiguous.recordValue": 14
+  },
+  "mastodon": {
+    "warning:ambiguous.operationId": 127,
+    "warning:ambiguous.recordValue": 25,
+    "warning:ambiguous.type": 28,
+    "warning:unsupported.mcpRequestBody": 13,
+    "warning:unsupported.mediaType": 13
+  },
+  "medium": {
+    "error:invalid.pathParameter": 5,
+    "warning:ambiguous.operationId": 32,
+    "warning:empty.componentsSchemas": 1
+  },
+  "mercedes-benz": {
+    "error:invalid.openapiVersion": 1,
+    "error:invalid.pathParameter": 8,
+    "warning:empty.componentsSchemas": 1,
+    "warning:unsupported.externalRef": 11
+  },
+  "notion": {
+    "warning:ambiguous.recordValue": 14,
+    "warning:ambiguous.type": 73,
+    "warning:empty.componentsSchemas": 1,
+    "warning:unsupported.mcpRequestBody": 2,
+    "warning:unsupported.mediaType": 2
+  },
+  "openai": {
+    "warning:ambiguous.recordValue": 8,
+    "warning:ambiguous.type": 8,
+    "warning:unsafe.default": 2,
+    "warning:unsupported.mcpRequestBody": 5,
+    "warning:unsupported.mediaType": 5
+  },
+  "sendgrid": {
+    "warning:ambiguous.operationId": 1,
+    "warning:ambiguous.recordValue": 78,
+    "warning:ambiguous.type": 48,
+    "warning:unsupported.format": 2
+  },
+  "slack": {
+    "warning:ambiguous.recordValue": 7,
+    "warning:ambiguous.type": 22,
+    "warning:unsupported.mcpRequestBody": 91,
+    "warning:unsupported.mediaType": 90
+  },
+  "spotify": {
+    "warning:ambiguous.recordValue": 5,
+    "warning:unsupported.discriminator": 6,
+    "warning:unsupported.refSibling": 3
+  },
+  "stripe": {
+    "warning:ambiguous.recordValue": 55,
+    "warning:unsupported.format": 21,
+    "warning:unsupported.mcpRequestBody": 446,
+    "warning:unsupported.mediaType": 447,
+    "warning:unsupported.parameterSerialization": 299
+  },
+  "twilio": {
+    "warning:ambiguous.recordValue": 26,
+    "warning:ambiguous.type": 15,
+    "warning:unsupported.format": 187,
+    "warning:unsupported.mcpRequestBody": 62,
+    "warning:unsupported.mediaType": 62,
+    "warning:unsupported.refSibling": 116
+  },
+  "twitter": {
+    "warning:ambiguous.recordValue": 2,
+    "warning:name.collision": 2,
+    "warning:unsupported.discriminator": 2,
+    "warning:unsupported.securityScheme": 1
+  },
+  "vercel": {
+    "warning:ambiguous.arrayItems": 1,
+    "warning:ambiguous.operationId": 1,
+    "warning:ambiguous.recordValue": 14,
+    "warning:ambiguous.type": 2,
+    "warning:unsafe.default": 1,
+    "warning:unsupported.mcpRequestBody": 1,
+    "warning:unsupported.mediaType": 1
+  }
+}
