@@ -109,7 +109,7 @@ describe("generated MCP server (runtime)", () => {
     expect(await server.handle({ jsonrpc: "2.0", method: "notifications/cancelled", params: {} })).toBeUndefined();
   });
 
-  it("accepts only protocol 2026-07-28, named on every request", async () => {
+  it("accepts protocol 2026-07-28 when _meta names a version", async () => {
     const { mcp } = await generated;
     const server = mcp.createMcpServer();
 
@@ -121,11 +121,10 @@ describe("generated MCP server (runtime)", () => {
     });
     expect(unsupported?.error).toEqual({
       code: -32022,
-      message: "Unsupported protocol version; this server supports only 2026-07-28",
+      message:
+        "Unsupported protocol version; this server supports 2026-07-28, or the 2025 revisions through initialize",
       data: { supported: ["2026-07-28"], requested: "2025-11-25" },
     });
-    const missing = await server.handle({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    expect(missing?.error?.code).toBe(-32602);
     const noCapabilities = await server.handle({
       jsonrpc: "2.0",
       id: 3,
@@ -133,18 +132,42 @@ describe("generated MCP server (runtime)", () => {
       params: { _meta: { "io.modelcontextprotocol/protocolVersion": version } },
     });
     expect(noCapabilities?.error?.code).toBe(-32602);
-    // Earlier revisions open with initialize; the error names the version to use instead.
-    const initialize = await server.handle({
-      jsonrpc: "2.0",
-      id: 4,
-      method: "initialize",
-      params: { protocolVersion: "2025-06-18" },
-    });
-    expect(initialize?.error).toMatchObject({
-      code: -32022,
-      data: { supported: ["2026-07-28"], requested: "2025-06-18" },
-    });
     expect((await server.handle(rpc("ping")))?.error?.code).toBe(-32601);
+  });
+
+  it("serves clients of the 2025 revisions without sessions", async () => {
+    const { mcp } = await generated;
+    const server = mcp.createMcpServer({ fetch: upstream({ id: userId, email: "a@example.com" }) });
+    const legacy = (method: string, params?: Record<string, unknown>, id = 1) =>
+      server.handle({ jsonrpc: "2.0", id, method, ...(params ? { params } : {}) });
+
+    expect((await legacy("initialize", { protocolVersion: "2025-06-18", capabilities: {} }))?.result).toEqual({
+      protocolVersion: "2025-06-18",
+      capabilities: { tools: {} },
+      serverInfo: { name: "Operations", version: "1.0.0" },
+    });
+    // A version the server doesn't know gets the newest earlier one it does.
+    expect((await legacy("initialize", { protocolVersion: "2024-11-05" }))?.result.protocolVersion).toBe("2025-11-25");
+    expect(await server.handle({ jsonrpc: "2.0", method: "notifications/initialized" })).toBeUndefined();
+    expect((await legacy("ping"))?.result).toEqual({});
+    const listed = (await legacy("tools/list"))?.result.tools as Json[];
+    expect(listed.map((tool) => tool.name)).toEqual(["getUser", "updateUser"]);
+    const called = await legacy("tools/call", { name: "getUser", arguments: { userId } });
+    expect(called?.result.structuredContent).toEqual({ id: userId, email: "a@example.com" });
+    expect((await legacy("server/discover"))?.error?.code).toBe(-32601);
+
+    const http = (headers: Record<string, string>) =>
+      server.fetch(
+        new Request("https://mcp.example.test/mcp", {
+          method: "POST",
+          headers: { "content-type": "application/json", ...headers },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        }),
+      );
+    expect((await http({})).status).toBe(200);
+    expect((await http({ "mcp-protocol-version": "2025-11-25" })).status).toBe(200);
+    expect((await http({ "mcp-protocol-version": "2099-01-01" })).status).toBe(400);
+    expect((await http({ "mcp-method": "tools/call" })).status).toBe(400);
   });
 
   it("lists every operation as a tool with a JSON Schema input and hints", async () => {
@@ -635,8 +658,12 @@ describe("generated MCP server (runtime)", () => {
     expect(await status(post([rpc("tools/list")]))).toEqual([400, -32600]);
     expect(await status(post(rpc("ping")))).toEqual([404, -32601]);
     expect(await status(post(rpc("tools/call", { name: "nope" })))).toEqual([400, -32602]);
-    const legacy = post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } });
-    expect(await status(legacy)).toEqual([400, -32022]);
+    const older = { ...meta, "io.modelcontextprotocol/protocolVersion": "2025-11-25" };
+    const unsupported = post(
+      { jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: older } },
+      { "mcp-protocol-version": "2025-11-25" },
+    );
+    expect(await status(unsupported)).toEqual([400, -32022]);
   });
 
   it("rejects requests whose routing headers are missing or disagree with the body", async () => {

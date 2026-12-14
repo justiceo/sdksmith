@@ -6,6 +6,7 @@ This project follows semantic versioning. Patch releases contain compatible bug 
 
 ## 0.6.0
 
+- The generated MCP server also serves clients of the 2025 revisions (`2025-11-25`, `2025-06-18`, `2025-03-26`), such as ChatGPT and the Antigravity app, which open with `initialize`. It answers `initialize` with the requested version (or `2025-11-25`), keeps no sessions, and serves `ping`, `tools/list` and `tools/call`. Their requests skip the `Mcp-Method` and `Mcp-Name` header checks, which those revisions don't send; an `MCP-Protocol-Version` header they send must name a known version. Previously these clients got `-32022`.
 - The generated Workers entry point reads `MCP_AUTHORIZATION_SERVER`, an OAuth issuer URL. When set, it serves protected-resource metadata (RFC 9728) at `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`, answers a request without a bearer token with a `401` challenge naming that metadata, and turns an upstream `401` into an HTTP `401` with `error="invalid_token"`, so OAuth clients such as claude.ai connectors and ChatGPT can sign in and re-link. It forwards only the caller's token, so it answers `500` if `API_TOKEN` or `MCP_AUTH_TOKEN` is also set.
 
 ## 0.5.1
