@@ -1,6 +1,6 @@
 {
   "name": "sdksmith",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Convert OpenAPI 3.x documents to Zod 4 validators and route metadata.",
   "license": "MIT",
   "author": "Justice O.",

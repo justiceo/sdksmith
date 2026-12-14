@@ -4,7 +4,11 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
-## Unreleased
+## 0.6.0
+
+- The generated Workers entry point reads `MCP_AUTHORIZATION_SERVER`, an OAuth issuer URL. When set, it serves protected-resource metadata (RFC 9728) at `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`, answers a request without a bearer token with a `401` challenge naming that metadata, and turns an upstream `401` into an HTTP `401` with `error="invalid_token"`, so OAuth clients such as claude.ai connectors and ChatGPT can sign in and re-link. It forwards only the caller's token, so it answers `500` if `API_TOKEN` or `MCP_AUTH_TOKEN` is also set.
+
+## 0.5.1
 
 - Fix: OpenAPI 3.0 `nullable: true` was silently dropped on schemas that use `allOf`, `anyOf`, `oneOf`, `const` or `enum`, so validators rejected `null` (and `default: null` beside them emitted code that did not compile). These now emit `.nullable()`, matching how specs such as Stripe use `nullable: true, anyOf: [{ $ref }]`. Regenerate committed output to pick this up.
 

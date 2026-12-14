@@ -724,6 +724,74 @@ describe("generated MCP Workers entry point (runtime)", () => {
   });
 });
 
+describe("generated MCP Workers entry point with MCP_AUTHORIZATION_SERVER (runtime)", () => {
+  const env = { MCP_AUTHORIZATION_SERVER: "https://auth.example.test" };
+  const call = rpc("tools/call", { name: "getUser", arguments: { userId } });
+  const challenge = 'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/mcp"';
+
+  it("publishes protected-resource metadata at both well-known paths", async () => {
+    const { worker } = await generated;
+    for (const path of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) {
+      const response = await worker.default.fetch(new Request(`https://mcp.example.test${path}`), env);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        resource: "https://mcp.example.test/mcp",
+        authorization_servers: ["https://auth.example.test"],
+        bearer_methods_supported: ["header"],
+      });
+    }
+    const preflight = new Request("https://mcp.example.test/.well-known/oauth-protected-resource/mcp", {
+      method: "OPTIONS",
+    });
+    expect((await worker.default.fetch(preflight, env)).headers.get("access-control-allow-headers")).toBe("*");
+    const without = await worker.default.fetch(
+      new Request("https://mcp.example.test/.well-known/oauth-protected-resource"),
+      {},
+    );
+    expect(without.status).toBe(404);
+  });
+
+  it("challenges a request without a token, readable by allowed browser origins", async () => {
+    const { worker } = await generated;
+    const response = await worker.default.fetch(post(call), env);
+    expect(response.status).toBe(401);
+    expect(response.headers.get("www-authenticate")).toBe(challenge);
+    expect(response.headers.get("access-control-allow-origin")).toBeNull();
+
+    const origin = "https://app.example.test";
+    const browser = await worker.default.fetch(post(call, { origin }), { ...env, MCP_ALLOWED_ORIGINS: origin });
+    expect(browser.headers.get("access-control-allow-origin")).toBe(origin);
+    expect(browser.headers.get("access-control-expose-headers")).toBe("www-authenticate");
+  });
+
+  it("refuses to run beside a shared API_TOKEN or MCP_AUTH_TOKEN", async () => {
+    const { worker } = await generated;
+    const shared = { ...env, MCP_AUTH_TOKEN: "secret", API_TOKEN: "upstream" };
+    expect((await worker.default.fetch(post(call, { authorization: "Bearer secret" }), shared)).status).toBe(500);
+    const gate = { ...env, MCP_AUTH_TOKEN: "secret" };
+    expect((await worker.default.fetch(post(call, { authorization: "Bearer secret" }), gate)).status).toBe(500);
+  });
+
+  it("forwards the caller's token, and answers 401 over HTTP when the API rejects it", async () => {
+    const { worker } = await generated;
+    const originalFetch = globalThis.fetch;
+    try {
+      const accepted = upstream({ id: userId, email: "a@example.com" });
+      globalThis.fetch = accepted as unknown as typeof fetch;
+      const ok = await worker.default.fetch(post(call, { authorization: "Bearer user-token" }), env);
+      expect(ok.status).toBe(200);
+      expect((accepted.mock.calls[0][1].headers as Record<string, string>).authorization).toBe("Bearer user-token");
+
+      globalThis.fetch = upstream({ message: "revoked" }, 401) as unknown as typeof fetch;
+      const rejected = await worker.default.fetch(post(call, { authorization: "Bearer revoked-token" }), env);
+      expect(rejected.status).toBe(401);
+      expect(rejected.headers.get("www-authenticate")).toBe(`${challenge}, error="invalid_token"`);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
 describe("generated MCP server discovery mode (runtime)", () => {
   const petstore = (async () => {
     const document = await loadOpenApiDocument(join("test", "fixtures", "petstore", "openapi.yaml"));

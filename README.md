@@ -269,6 +269,7 @@ Pass `includeMcpWorker: true` (or `--include-mcp-worker`) to also emit `api/mcp-
 | `MCP_AUTH_TOKEN` | If set, callers must send `Authorization: Bearer <MCP_AUTH_TOKEN>`. |
 | `MCP_ALLOWED_ORIGINS` | Comma-separated browser origins to allow. |
 | `MCP_TOOL_MODE` | `discovery` to serve the three discovery tools instead of one tool per operation. |
+| `MCP_AUTHORIZATION_SERVER` | OAuth issuer URL for clients that sign in with OAuth. See below. |
 
 If neither token is set, the caller's own bearer token is forwarded to the API, so each user brings their own credentials. As with the generated client, `bearerToken` (and so `API_TOKEN` or a forwarded caller token) is sent only to operations that declare `security`; set other credentials through `headers`. To deploy:
 
@@ -285,7 +286,7 @@ npx wrangler deploy
 claude mcp add --transport http my-api https://my-api-mcp.<account>.workers.dev/mcp --header "Authorization: Bearer <MCP_AUTH_TOKEN>"
 ```
 
-The worker supports static bearer tokens only. Clients that require OAuth (such as claude.ai custom connectors) need an OAuth layer in front of it, for example `@cloudflare/workers-oauth-provider`.
+With `MCP_AUTHORIZATION_SERVER` set, the worker is an OAuth protected resource (RFC 9728) for an authorization server you run: it serves `/.well-known/oauth-protected-resource` (and `…/mcp`) naming that issuer, answers a request without a bearer token with `401` and `WWW-Authenticate: Bearer resource_metadata="…"`, and forwards the caller's token. When the API answers `401` to a tool call, the worker answers `401` with `error="invalid_token"` instead of a tool error, so the client signs in again. The authorization server must issue tokens the API accepts; the worker validates none itself. It forwards only the caller's own token, so it answers `500` if `API_TOKEN` or `MCP_AUTH_TOKEN` is also set.
 
 Pass `outputMode: "singleFile"` (or `--single-file` on the CLI) to combine these into one `schemas.ts` file instead.
 
