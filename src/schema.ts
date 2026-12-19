@@ -679,9 +679,7 @@ function areBranchesProvablyDisjoint(branches: unknown[]): boolean {
 }
 
 type BranchSignature =
-  | { kind: "type"; value: string }
-  | { kind: "literal"; value: unknown }
-  | { kind: "enum"; values: unknown[] };
+  { kind: "type"; value: string } | { kind: "literal"; value: unknown } | { kind: "enum"; values: unknown[] };
 
 function branchSignature(branch: unknown): BranchSignature | undefined {
   const object = asRecord(branch);
