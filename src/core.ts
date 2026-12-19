@@ -14,6 +14,22 @@ export interface ConvertOpenApiToZodOptions {
   includeServer?: boolean;
   includeMcp?: boolean;
   includeMcpWorker?: boolean;
+  /** Emit api/mcp-oauth.ts, an OAuth 2.1 authorization server for MCP clients (claude.ai, ChatGPT, Gemini). */
+  includeMcpOauth?: boolean;
+  /** "none" emits a client that validates nothing at runtime and imports no schemas, for small browser bundles. */
+  clientValidation?: "full" | "none";
+  /** Carry OpenAPI `description`s into the Zod schemas (`.describe()`), and so into MCP tool schemas. */
+  includeDescriptions?: boolean;
+  /** Mark generated constants `@__PURE__` so bundlers drop the ones a program doesn't use. */
+  pureAnnotations?: boolean;
+  /** Keep only operations with one of these tags. */
+  includeTags?: string[];
+  /** Drop operations with any of these tags. */
+  excludeTags?: string[];
+  /** Keep only these operations (by operationId). */
+  operationIds?: string[];
+  /** Keep only operations that get an MCP tool (x-mcp). */
+  onlyMcp?: boolean;
   includeOperationTypes?: boolean;
   includeSecurityValidators?: boolean;
   includeDocumentMetadata?: boolean;
@@ -53,25 +69,22 @@ export interface NameMaps {
 export const httpMethods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const;
 export type HttpMethod = (typeof httpMethods)[number];
 
+// 3.2 keeps 3.1's JSON Schema dialect.
+const dialectByVersionPrefix: Record<string, SchemaDialect> = { "3.0.": "3.0", "3.1.": "3.1", "3.2.": "3.1" };
+
 export function openApiDialect(value: unknown): SchemaDialect {
-  if (typeof value === "string" && value.startsWith("3.0.")) {
-    return "3.0";
-  }
-  if (typeof value === "string" && value.startsWith("3.1.")) {
-    return "3.1";
-  }
-  return "unknown";
+  const prefix = Object.keys(dialectByVersionPrefix).find(
+    (versionPrefix) => typeof value === "string" && value.startsWith(versionPrefix),
+  );
+  return prefix ? dialectByVersionPrefix[prefix]! : "unknown";
 }
 
-// Mutable, shared-by-reference across every recursive convertSchema call in a single
-// top-level conversion (shallow-copied ConvertContexts all point at the same object),
-// so it tracks live recursion depth rather than depth-at-branch-point.
+// Shared by every shallow-copied ConvertContext of one conversion, so it tracks live recursion depth.
 interface DepthTracker {
   current: number;
 }
 
-// A schema graph this deep either has a modeling problem or is adversarial input;
-// either way we'd rather emit a diagnostic than let the process stack-overflow.
+// Deeper schemas get a diagnostic instead of overflowing the stack.
 export const MAX_SCHEMA_DEPTH = 300;
 
 export interface ConvertContext {
@@ -103,6 +116,14 @@ export function resolveOptions(options: ConvertOpenApiToZodOptions): ResolvedOpt
     includeServer: options.includeServer ?? false,
     includeMcp: options.includeMcp ?? false,
     includeMcpWorker: options.includeMcpWorker ?? false,
+    includeMcpOauth: options.includeMcpOauth ?? false,
+    clientValidation: options.clientValidation ?? "full",
+    includeDescriptions: options.includeDescriptions ?? true,
+    pureAnnotations: options.pureAnnotations ?? true,
+    includeTags: options.includeTags ?? [],
+    excludeTags: options.excludeTags ?? [],
+    operationIds: options.operationIds ?? [],
+    onlyMcp: options.onlyMcp ?? false,
     includeOperationTypes: options.includeOperationTypes ?? true,
     includeSecurityValidators: options.includeSecurityValidators ?? true,
     includeDocumentMetadata: options.includeDocumentMetadata ?? true,
@@ -147,5 +168,5 @@ export type ReusableResult = {
 } & ReusableNames;
 
 export function isSupportedOpenApiVersion(value: unknown): boolean {
-  return typeof value === "string" && (value.startsWith("3.0.") || value.startsWith("3.1."));
+  return openApiDialect(value) !== "unknown";
 }

@@ -10,17 +10,17 @@ export const openApiMetadata = {
   openapi: "3.1.0",
 } as const;
 
-export const ImportResultSchema = z.object({
+export const ImportResultSchema = /* @__PURE__ */ (() => (z.object({
   count: z.int(),
-});
+})))();
 export type ImportResult = z.infer<typeof ImportResultSchema>;
 
-export const JsonImportSchema = z.object({
+export const JsonImportSchema = /* @__PURE__ */ (() => (z.object({
   records: z.array(z.record(z.string(), z.unknown())),
-});
+})))();
 export type JsonImport = z.infer<typeof JsonImportSchema>;
 
-export const VendorImportSchema = z.object({
+export const VendorImportSchema = /* @__PURE__ */ (() => (z.object({
   data: z.array(z.record(z.string(), z.unknown())),
-});
+})))();
 export type VendorImport = z.infer<typeof VendorImportSchema>;

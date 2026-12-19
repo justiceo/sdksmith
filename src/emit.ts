@@ -37,6 +37,32 @@ const reservedWords = new Set([
   "yield",
 ]);
 
+// Bundlers keep top-level calls they can't prove side-effect free; a pure-annotated IIFE lets them drop unused constants.
+export function pureExpression(expression: string, options: Pick<ResolvedOptions, "pureAnnotations">): string {
+  return options.pureAnnotations && expression.includes("(") ? `/* @__PURE__ */ (() => (${expression}))()` : expression;
+}
+
+export function describeExpression(
+  expression: string,
+  description: unknown,
+  options: Pick<ResolvedOptions, "includeDescriptions">,
+): string {
+  if (!options.includeDescriptions || typeof description !== "string" || description.trim() === "") {
+    return expression;
+  }
+  return `${expression}.describe(${JSON.stringify(description)})`;
+}
+
+export function requirementSchemeNames(security: Iterable<unknown>): Set<string> {
+  const names = new Set<string>();
+  for (const requirement of security) {
+    for (const name of Object.keys(asRecord(requirement) ?? {})) {
+      names.add(name);
+    }
+  }
+  return names;
+}
+
 export function helperCode(helpers: Set<HelperName>, exported = false): string[] {
   const lines: string[] = [];
   const keyword = exported ? "export const" : "const";

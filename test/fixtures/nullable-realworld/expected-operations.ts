@@ -3,7 +3,7 @@
 import * as z from "zod";
 import { ProfilePatchSchema, ProfileSchema } from "./schema";
 
-export const updateProfileOperation = {
+export const updateProfileOperation = /* @__PURE__ */ (() => ({
   operationId: "updateProfile",
   method: "patch",
   path: "/profiles/{id}",
@@ -21,6 +21,8 @@ export const updateProfileOperation = {
       },
     },
   },
-} as const;
+} as const))();
 export type UpdateProfileRequest = typeof updateProfileOperation.request;
 export type UpdateProfileResponses = typeof updateProfileOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type UpdateProfileInput = z.output<typeof updateProfileOperation.request.params> & Partial<NonNullable<z.output<typeof updateProfileOperation.request.body>>>;

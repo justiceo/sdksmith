@@ -10,21 +10,21 @@ export const openApiMetadata = {
   openapi: "3.1.0",
 } as const;
 
-export const ItemSchema = z.object({
+export const ItemSchema = /* @__PURE__ */ (() => (z.object({
   id: z.string(),
   name: z.string(),
-});
+})))();
 export type Item = z.infer<typeof ItemSchema>;
 
-export const TraceHeaderHeader = z.string().optional();
+export const TraceHeaderHeader = /* @__PURE__ */ (() => (z.string().optional()))();
 
-export const ItemIdParameter = z.string();
+export const ItemIdParameter = /* @__PURE__ */ (() => (z.string()))();
 
-export const TraceIdParameter = z.string().optional();
+export const TraceIdParameter = /* @__PURE__ */ (() => (z.string().optional()))();
 
 export const ItemBodyRequestBody = ItemSchema;
 
-export const ItemResponseResponse = {
+export const ItemResponseResponse = /* @__PURE__ */ (() => ({
   description: "Item response",
   headers: z.object({
     "x-trace-id": TraceHeaderHeader,
@@ -32,11 +32,11 @@ export const ItemResponseResponse = {
   content: {
     "application/json": ItemSchema,
   },
-};
+}))();
 
-export const ApiKeyAuthSecurity = z.object({ headers: z.object({ "x-api-key": z.string() }) });
+export const ApiKeyAuthSecurity = /* @__PURE__ */ (() => (z.object({ headers: z.object({ "x-api-key": z.string() }) })))();
 
-export const OAuthAuthSecurity = z.object({ headers: z.object({ authorization: z.string().regex(new RegExp("^Bearer .+$")) }) });
+export const OAuthAuthSecurity = /* @__PURE__ */ (() => (z.object({ headers: z.object({ authorization: z.string().regex(new RegExp("^Bearer .+$")) }) })))();
 
 export const createItemOperation = {
   operationId: "createItem",
@@ -56,8 +56,10 @@ export const createItemOperation = {
 } as const;
 export type CreateItemRequest = typeof createItemOperation.request;
 export type CreateItemResponses = typeof createItemOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type CreateItemInput = NonNullable<z.output<typeof createItemOperation.request.body>>;
 
-export const readItemOperation = {
+export const readItemOperation = /* @__PURE__ */ (() => ({
   operationId: "readItem",
   method: "get",
   path: "/items/{itemId}",
@@ -77,9 +79,11 @@ export const readItemOperation = {
   responses: {
     "200": ItemResponseResponse,
   },
-} as const;
+} as const))();
 export type ReadItemRequest = typeof readItemOperation.request;
 export type ReadItemResponses = typeof readItemOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type ReadItemInput = z.output<typeof readItemOperation.request.params>;
 
 export const routes = [createItemOperation, readItemOperation] as const;
 type GeneratedRouteOperation = { method: string; path: string; request?: unknown };
@@ -105,15 +109,28 @@ export type RouteRequest = {
 };
 type RouteMatcherNode = { operation?: RouteOperation; literals: Record<string, RouteMatcherNode>; param?: { name: string; node: RouteMatcherNode } };
 type RouteMatcher = { exact: Record<string, RouteOperation>; dynamic: Record<string, Record<number, RouteMatcherNode>> };
-type RouteCandidate = { operation: RouteOperation; params: Record<string, unknown>; decodeFailed: boolean };
+export type RouteCandidate = { operation: RouteOperation; params: Record<string, unknown>; decodeFailed: boolean };
+export type RouteParseOptions = { readBody?: boolean; body?: z.ZodType };
 
 const routeMatcher = buildRouteMatcher(routes);
 
-export async function getRoute(request: RouteRequest, options: { readBody?: boolean } = {}): Promise<RouteMatchResult> {
-  const method = request.method.toLowerCase();
-  const pathname = routeRequestPathname(request);
-  const candidate = matchRoute(method, pathname);
-  if (!candidate) return { success: false, error: { code: "notFound", message: `No route matched ${method.toUpperCase()} ${pathname}.` } };
+/** Matches and validates in one step. */
+export async function getRoute(request: RouteRequest, options: RouteParseOptions = {}): Promise<RouteMatchResult> {
+  const candidate = findRoute(request);
+  if (!candidate) {
+    const method = request.method.toUpperCase();
+    return { success: false, error: { code: "notFound", message: `No route matched ${method} ${routeRequestPathname(request)}.` } };
+  }
+  return parseRoute(request, candidate, options);
+}
+
+/** Matches method and path only; nothing is validated, so a caller can authenticate first. */
+export function findRoute(request: RouteRequest): RouteCandidate | undefined {
+  return matchRoute(request.method.toLowerCase(), routeRequestPathname(request));
+}
+
+/** Validates a matched request's parts. `body` replaces the operation's body schema (a refined one, say). */
+export async function parseRoute(request: RouteRequest, candidate: RouteCandidate, options: RouteParseOptions = {}): Promise<RouteMatchResult> {
   const operation = candidate.operation;
   if (candidate.decodeFailed) {
     return {
@@ -124,7 +141,7 @@ export async function getRoute(request: RouteRequest, options: { readBody?: bool
   const query = routeQueryValues(request);
   const headers = routeHeaderValues(request.headers);
   const cookies = routeCookieValues(request, headers);
-  const requestSchemas = operation.request as Partial<Record<"params" | "query" | "headers" | "cookies" | "body", z.ZodType>>;
+  const requestSchemas = operation.request as Partial<Record<"params" | "query" | "headers" | "cookies", z.ZodType>> & { body?: unknown };
   const parsedParams = validateRouteInput(operation, "params", requestSchemas.params, candidate.params);
   if (!parsedParams.success) return parsedParams;
   const parsedQuery = validateRouteInput(operation, "query", requestSchemas.query, query);
@@ -135,7 +152,11 @@ export async function getRoute(request: RouteRequest, options: { readBody?: bool
   if (!parsedCookies.success) return parsedCookies;
   const bodyResult = await routeBodyValue(request, operation, options.readBody !== false);
   if (!bodyResult.success) return bodyResult;
-  const parsedBody = validateRouteInput(operation, "body", requestSchemas.body, bodyResult.value);
+  const bodySchema = routeBodySchema(options.body ?? requestSchemas.body, headers, bodyResult.value);
+  if (bodySchema === false) {
+    return { success: false, error: { code: "body", message: `Content type ${String(headers["content-type"] ?? "(none)")} is not accepted.`, operation, cause: undefined } };
+  }
+  const parsedBody = validateRouteInput(operation, "body", bodySchema, bodyResult.value);
   if (!parsedBody.success) return parsedBody;
   return {
     success: true,
@@ -146,6 +167,18 @@ export async function getRoute(request: RouteRequest, options: { readBody?: bool
     cookies: parsedCookies.value,
     body: parsedBody.value,
   };
+}
+
+// An operation with several request media types has a map of body schemas; the request's content type picks one.
+// false: the content type is not one of them.
+function routeBodySchema(schema: unknown, headers: Record<string, unknown>, body: unknown): z.ZodType | undefined | false {
+  if (schema === undefined || schema instanceof z.ZodType) return schema;
+  const schemas = schema as Record<string, z.ZodType>;
+  const contentType = String(headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+  const key = Object.keys(schemas).find((mediaType) => mediaType.toLowerCase() === contentType);
+  if (key !== undefined) return schemas[key];
+  if (body === undefined && contentType === "") return Object.values(schemas)[0];
+  return false;
 }
 
 function buildRouteMatcher(items: readonly RouteOperation[]): RouteMatcher {

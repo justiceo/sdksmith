@@ -5,7 +5,7 @@ import { loadOpenApiDocument } from "../src/loader.ts";
 
 const fixturesDir = join("test", "fixtures");
 // Server snapshots stay to a couple of representative fixtures; every fixture is still compiled by the test suite.
-const serverFixtures = new Set(["operations", "petstore"]);
+const serverFixtures = new Set(["operations", "petstore", "secured"]);
 
 async function fileExists(path) {
   try {

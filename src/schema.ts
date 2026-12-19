@@ -2,6 +2,7 @@ import { type ConvertContext, MAX_SCHEMA_DEPTH, type SchemaMap } from "./core.js
 import { diagnostic } from "./diagnostics.js";
 import {
   asRecord,
+  describeExpression,
   escapePointer,
   isFiniteNumber,
   isSchemaObject,
@@ -11,6 +12,8 @@ import {
   stableJson,
   unescapePointer,
 } from "./emit.js";
+
+const schemaRefPrefix = "#/components/schemas/";
 
 export function convertSchema(schema: unknown, context: ConvertContext): string {
   if (context.depth.current >= MAX_SCHEMA_DEPTH) {
@@ -24,7 +27,7 @@ export function convertSchema(schema: unknown, context: ConvertContext): string 
   }
   context.depth.current += 1;
   try {
-    return convertSchemaInner(schema, context);
+    return describeExpression(convertSchemaInner(schema, context), asRecord(schema)?.description, context.options);
   } finally {
     context.depth.current -= 1;
   }
@@ -173,12 +176,8 @@ function convertTypedSchema(schema: Record<string, unknown>, type: string, conte
   }
 }
 
-// Reads the `x-error-message` vendor extension: either a single string (applied to
-// minLength, the overwhelmingly common "field is required" case) or an object keyed
-// by constraint keyword (minLength/maxLength/pattern) for finer control. Not a
-// standard JSON Schema keyword -- sdksmith has no other way to carry a custom
-// zod validation message through codegen, since bare .min()/.max()/.regex() calls
-// only ever emit generic zod messages.
+// `x-error-message`: a string applies to the "required" checks (minLength, minItems, format);
+// an object maps constraint keywords to their messages.
 function errorMessageFor(schema: Record<string, unknown>, keyword: string): string | undefined {
   const raw = schema["x-error-message"];
   if (typeof raw === "string") {
@@ -191,10 +190,7 @@ function errorMessageFor(schema: Record<string, unknown>, keyword: string): stri
   return undefined;
 }
 
-// Regex-based approximations for JSON Schema / OpenAPI string formats that zod has no
-// dedicated validator for. These are best-effort (documented in README) rather than
-// fully spec-exact, since implementing the real grammars (RFC 3986/6570, IDNA) would
-// require a parser, not a regex.
+// Best-effort regexes for formats zod lacks; the exact grammars (RFC 3986/6570, IDNA) need a parser.
 const IDN_HOSTNAME_REGEX =
   "/^[\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]{0,61}[\\p{L}\\p{N}])?(?:\\.[\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]{0,61}[\\p{L}\\p{N}])?)*$/u";
 const IDN_EMAIL_REGEX = "/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/u";
@@ -348,9 +344,7 @@ function formatOptionsArgument(schema: Record<string, unknown>, context: Convert
   return `, ${literal}`;
 }
 
-// int64 stays z.int() rather than z.int64(): zod's z.int64() validates a bigint, but
-// JSON payloads only ever contain a number literal, so switching would break parsing
-// of ordinary JSON integers for every existing caller.
+// int64 stays z.int(): z.int64() expects a bigint, and JSON only carries numbers.
 function integerBase(schema: Record<string, unknown>): string {
   return schema.format === "int32" ? "z.int32()" : "z.int()";
 }
@@ -506,11 +500,12 @@ function schemaHasDefault(schema: unknown, context: ConvertContext): boolean {
   if (!object) {
     return false;
   }
-  if (object.default !== undefined) {
+  // OpenAPI 3.0 ignores a default beside $ref, so only 3.1 counts it.
+  if (object.default !== undefined && (typeof object.$ref !== "string" || context.dialect === "3.1")) {
     return true;
   }
-  if (typeof object.$ref === "string" && object.$ref.startsWith("#/components/schemas/")) {
-    const target = unescapePointer(object.$ref.slice("#/components/schemas/".length));
+  if (typeof object.$ref === "string" && object.$ref.startsWith(schemaRefPrefix)) {
+    const target = unescapePointer(object.$ref.slice(schemaRefPrefix.length));
     const targetSchema = context.schemas[target];
     return isSchemaObject(targetSchema) && (targetSchema as Record<string, unknown>).default !== undefined;
   }
@@ -546,7 +541,10 @@ function convertObject(schema: Record<string, unknown>, context: ConvertContext)
   const required = new Set(
     Array.isArray(schema.required) ? schema.required.filter((item): item is string => typeof item === "string") : [],
   );
-  const base = schema.additionalProperties === false || context.options.strictObjects ? "z.strictObject" : "z.object";
+  // An explicit `additionalProperties: true` allows extra keys even under strictObjects.
+  const strict =
+    schema.additionalProperties === false || (context.options.strictObjects && schema.additionalProperties !== true);
+  const base = strict ? "z.strictObject" : "z.object";
   const lines = [`${base}({`];
   for (const propertyName of propertyNames) {
     const propertySchema = properties![propertyName];
@@ -555,12 +553,7 @@ function convertObject(schema: Record<string, unknown>, context: ConvertContext)
       path: `${context.path}/properties/${escapePointer(propertyName)}`,
       inProperty: true,
     });
-    // A property with a `default` already infers a non-optional output type via
-    // z.default() (the default fills in missing/undefined input); appending
-    // .optional() on top would widen that inferred type back to `T | undefined`,
-    // even though the value is always present after parsing. Only add .optional()
-    // when there's no default to fall back on -- resolving one level of $ref, since
-    // a $ref'd component's own `default` (not a sibling on the $ref pointer) counts too.
+    // .optional() after .default() would widen the output type to `T | undefined` although parsing fills it in.
     if (!required.has(propertyName) && !schemaHasDefault(propertySchema, context)) {
       propertyExpression += ".optional()";
     }
@@ -810,24 +803,221 @@ function isObjectLikeBranch(schema: Record<string, unknown>): boolean {
   return schema.type === "object" || schema.properties !== undefined;
 }
 
+// Keywords that only describe a schema; beside a $ref they change nothing that is validated.
+const annotationKeywords = new Set([
+  "description",
+  "title",
+  "summary",
+  "examples",
+  "example",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+  "$comment",
+  "externalDocs",
+]);
+
+// Constraints a $ref sibling can add to any referenced schema with `.check()`.
+const refCheckKeywords = new Set([
+  "minLength",
+  "maxLength",
+  "pattern",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+  "minItems",
+  "maxItems",
+  "uniqueItems",
+  "minProperties",
+  "maxProperties",
+]);
+
 function convertRef(ref: string, schema: Record<string, unknown>, context: ConvertContext): string {
-  for (const key of Object.keys(schema)) {
-    if (key !== "$ref" && key !== "nullable" && !key.startsWith("x-")) {
+  const siblings = Object.keys(schema).filter(
+    (key) => key !== "$ref" && key !== "nullable" && !key.startsWith("x-") && !annotationKeywords.has(key),
+  );
+  // OpenAPI 3.0 says keywords beside $ref are ignored; 3.1 (JSON Schema 2020-12) applies them.
+  if (context.dialect !== "3.1") {
+    for (const key of siblings) {
       addDiagnostic(
         context,
         "unsupported.refSibling",
-        "Sibling keywords next to $ref are not supported.",
+        "Sibling keywords next to $ref are ignored in OpenAPI 3.0.",
         `${context.path}/${escapePointer(key)}`,
       );
     }
+    return applyNullable(refExpression(ref, context), schema);
   }
 
-  if (!ref.startsWith("#/components/schemas/")) {
+  const structural = siblings.filter((key) => key !== "default" && !refCheckKeywords.has(key));
+  let expression =
+    structural.length > 0 ? convertRefWithSchema(ref, schema, structural, context) : refExpression(ref, context);
+  expression = applyRefChecks(expression, schema, context);
+  expression = applyNullable(expression, schema);
+  if (Object.hasOwn(schema, "default")) {
+    const target = refTargetSchema(ref, context);
+    expression = applyDefault(expression, { ...(target ?? {}), default: schema.default }, context);
+  }
+  return expression;
+}
+
+const objectKeywords = new Set(["properties", "required", "additionalProperties", "type"]);
+
+// Structural siblings join the target in an allOf; an acyclic object target is inlined so the properties merge.
+function convertRefWithSchema(
+  ref: string,
+  schema: Record<string, unknown>,
+  structural: string[],
+  context: ConvertContext,
+): string {
+  const siblingSchema = Object.fromEntries(structural.map((key) => [key, schema[key]]));
+  const target = refTargetSchema(ref, context);
+  const extendsObject =
+    structural.every((key) => objectKeywords.has(key)) && (siblingSchema.type ?? "object") === "object";
+  if (extendsObject && target && isObjectLikeBranch(target) && target.allOf === undefined) {
+    // Inlining a cyclic target would reference a schema inside its own definition.
+    const cyclic = componentHasCycle(unescapePointer(ref.slice(schemaRefPrefix.length)), context.cycles);
+    if (!cyclic) {
+      return convertAllOf([target, { ...siblingSchema, type: "object" }], context);
+    }
+    return convertAllOf([{ $ref: ref }, openSiblingObject(siblingSchema, target)], context);
+  }
+  return convertAllOf([{ $ref: ref }, siblingSchema], context);
+}
+
+// Required names the siblings don't declare take the target's property schemas; extra keys stay allowed.
+function openSiblingObject(
+  siblingSchema: Record<string, unknown>,
+  target: Record<string, unknown>,
+): Record<string, unknown> {
+  const siblingProperties = asRecord(siblingSchema.properties) ?? {};
+  const targetProperties = asRecord(target.properties) ?? {};
+  const required = Array.isArray(siblingSchema.required) ? siblingSchema.required : [];
+  const borrowed = required.filter(
+    (name): name is string => typeof name === "string" && !(name in siblingProperties) && name in targetProperties,
+  );
+  return {
+    additionalProperties: true,
+    ...siblingSchema,
+    type: "object",
+    properties: { ...Object.fromEntries(borrowed.map((name) => [name, targetProperties[name]])), ...siblingProperties },
+  };
+}
+
+interface RefCheck {
+  check: string;
+  predicate: string;
+  message: string;
+}
+
+function applyRefChecks(expression: string, schema: Record<string, unknown>, context: ConvertContext): string {
+  const checks = refChecks(schema, context);
+  const target = typeof schema.$ref === "string" ? refTargetSchema(schema.$ref, context) : undefined;
+  // `.check(z.maxLength())` doesn't type-check on a nullable schema, and the refinements would see null.
+  const nullable = target !== undefined && schemaAllowsNull(target);
+  const guard = nullable ? "value === null || " : "";
+  let result = expression;
+  if (nullable) {
+    for (const { predicate, message } of checks) {
+      result += `.refine((value) => ${guard}${predicate}, { message: ${JSON.stringify(message)} })`;
+    }
+  } else if (checks.length > 0) {
+    result += `.check(${checks.map(({ check }) => check).join(", ")})`;
+  }
+  if (schema.uniqueItems === true) {
+    context.helpers.add("uniqueItems");
+    const call = "__sdksmithUniqueItems(value as unknown[], ctx)";
+    result += `.superRefine((value, ctx) => ${nullable ? `{ if (value !== null) ${call}; }` : call})`;
+  }
+  for (const [keyword, operator, bound] of [
+    ["minProperties", ">=", "at least"],
+    ["maxProperties", "<=", "at most"],
+  ] as const) {
+    const limit = schema[keyword];
+    if (isFiniteNumber(limit)) {
+      result += `.refine((value) => ${guard}Object.keys(value as object).length ${operator} ${limit}, { message: "Expected ${bound} ${limit} properties." })`;
+    }
+  }
+  return result;
+}
+
+function refChecks(schema: Record<string, unknown>, context: ConvertContext): RefCheck[] {
+  const checks: RefCheck[] = [];
+  const messageFor = (keyword: string, fallback: string): { argument: string; message: string } => {
+    const custom = errorMessageFor(schema, keyword);
+    return { argument: custom ? `, ${JSON.stringify(custom)}` : "", message: custom ?? fallback };
+  };
+  for (const [keyword, check, operator] of [
+    ["minLength", "minLength", ">="],
+    ["maxLength", "maxLength", "<="],
+    ["minItems", "minLength", ">="],
+    ["maxItems", "maxLength", "<="],
+  ] as const) {
+    const limit = schema[keyword];
+    if (isFiniteNumber(limit)) {
+      const { argument, message } = messageFor(keyword, `Expected length ${operator} ${limit}.`);
+      checks.push({
+        check: `z.${check}(${limit}${argument})`,
+        predicate: `value.length ${operator} ${limit}`,
+        message,
+      });
+    }
+  }
+  if (typeof schema.pattern === "string") {
+    const regexp = regexpExpression(schema.pattern, context, `${context.path}/pattern`);
+    if (regexp) {
+      const { argument, message } = messageFor("pattern", `Expected to match ${schema.pattern}.`);
+      checks.push({ check: `z.regex(${regexp}${argument})`, predicate: `${regexp}.test(value)`, message });
+    }
+  }
+  for (const [keyword, check, operator] of [
+    ["minimum", "gte", ">="],
+    ["exclusiveMinimum", "gt", ">"],
+    ["maximum", "lte", "<="],
+    ["exclusiveMaximum", "lt", "<"],
+  ] as const) {
+    const limit = schema[keyword];
+    if (isFiniteNumber(limit)) {
+      checks.push({
+        check: `z.${check}(${limit})`,
+        predicate: `value ${operator} ${limit}`,
+        message: `Expected ${operator} ${limit}.`,
+      });
+    }
+  }
+  if (isFiniteNumber(schema.multipleOf)) {
+    const divisor = schema.multipleOf;
+    checks.push({
+      check: `z.multipleOf(${divisor})`,
+      predicate: `Math.abs(value / ${divisor} - Math.round(value / ${divisor})) < 1e-9`,
+      message: `Expected a multiple of ${divisor}.`,
+    });
+  }
+  return checks;
+}
+
+function schemaAllowsNull(schema: Record<string, unknown>): boolean {
+  return (
+    schema.nullable === true || schema.type === "null" || (Array.isArray(schema.type) && schema.type.includes("null"))
+  );
+}
+
+function refTargetSchema(ref: string, context: ConvertContext): Record<string, unknown> | undefined {
+  if (!ref.startsWith(schemaRefPrefix)) {
+    return undefined;
+  }
+  return asRecord(context.schemas[unescapePointer(ref.slice(schemaRefPrefix.length))]);
+}
+
+function refExpression(ref: string, context: ConvertContext): string {
+  if (!ref.startsWith(schemaRefPrefix)) {
     addDiagnostic(context, "unsupported.externalRef", "External references are not supported.", `${context.path}/$ref`);
     return "z.unknown()";
   }
 
-  const target = unescapePointer(ref.slice("#/components/schemas/".length));
+  const target = unescapePointer(ref.slice(schemaRefPrefix.length));
   const targetName = context.names.schemaNames.get(target);
   if (!targetName) {
     context.diagnostics.push({
@@ -842,17 +1032,12 @@ function convertRef(ref: string, schema: Record<string, unknown>, context: Conve
   const edge = `${context.componentName ?? ""}->${target}`;
   const currentOrder = context.componentName ? (context.names.order.get(context.componentName) ?? 0) : 0;
   const targetOrder = context.names.order.get(target) ?? 0;
-  const expression =
-    context.componentName && (context.cycles.has(edge) || targetOrder > currentOrder)
-      ? `z.lazy(() => ${targetName})`
-      : targetName;
-  return applyNullable(expression, schema);
+  return context.componentName && (context.cycles.has(edge) || targetOrder > currentOrder)
+    ? `z.lazy(() => ${targetName})`
+    : targetName;
 }
 
-// An edge from->to is part of a cycle exactly when `from` and `to` sit in the same
-// strongly connected component (a self-loop counts, or any SCC with more than one
-// member). Tarjan's SCC algorithm finds this in a single O(V+E) pass instead of the
-// O(V*E) reachability check (hasPath per edge) this replaced.
+// An edge is on a cycle when both ends share a strongly connected component (of size > 1, or a self-loop).
 export function findCycleEdges(schemas: SchemaMap): Set<string> {
   const graph = new Map<string, Set<string>>();
   for (const [name, schema] of Object.entries(schemas)) {
@@ -890,9 +1075,7 @@ export function componentHasCycle(componentName: string, cycles: Set<string>): b
   return false;
 }
 
-// Iterative (explicit-stack) $ref walk: schema documents are untrusted input and a
-// recursive visitor here could stack-overflow on deeply nested (not necessarily
-// circular) schemas.
+// Iterative, so deeply nested untrusted schemas can't overflow the stack.
 function collectRefs(schema: unknown): Set<string> {
   const refs = new Set<string>();
   const stack: unknown[] = [schema];
@@ -901,8 +1084,8 @@ function collectRefs(schema: unknown): Set<string> {
     if (!object) {
       continue;
     }
-    if (typeof object.$ref === "string" && object.$ref.startsWith("#/components/schemas/")) {
-      refs.add(unescapePointer(object.$ref.slice("#/components/schemas/".length)));
+    if (typeof object.$ref === "string" && object.$ref.startsWith(schemaRefPrefix)) {
+      refs.add(unescapePointer(object.$ref.slice(schemaRefPrefix.length)));
     }
     for (const child of Object.values(object)) {
       if (Array.isArray(child)) {
@@ -915,8 +1098,7 @@ function collectRefs(schema: unknown): Set<string> {
   return refs;
 }
 
-// Iterative (explicit-stack) Tarjan's SCC algorithm, so a very large or deeply chained
-// $ref graph can't overflow the call stack the way a recursive Tarjan's would.
+// Tarjan's algorithm with an explicit stack, so long $ref chains can't overflow the call stack.
 function computeStronglyConnectedComponents(graph: Map<string, Set<string>>): Map<string, number> {
   const index = new Map<string, number>();
   const lowlink = new Map<string, number>();
@@ -981,8 +1163,7 @@ function computeStronglyConnectedComponents(graph: Map<string, Set<string>>): Ma
   return sccId;
 }
 
-// OpenAPI 3.0.3 limits `nullable` to schemas with an explicit `type`, but real specs (and most
-// tooling) use `nullable: true` beside allOf/anyOf/oneOf/enum to mean "or null"; honor that intent.
+// Honored beside allOf/anyOf/oneOf/enum too, as real specs use it, though OpenAPI 3.0.3 requires a `type`.
 function applyNullable(expression: string, schema: Record<string, unknown>): string {
   return schema.nullable === true ? `${expression}.nullable()` : expression;
 }

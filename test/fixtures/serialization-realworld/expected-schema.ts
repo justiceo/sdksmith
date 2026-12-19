@@ -10,7 +10,7 @@ export const openApiMetadata = {
   openapi: "3.1.0",
 } as const;
 
-export const SearchSummarySchema = z.object({
+export const SearchSummarySchema = /* @__PURE__ */ (() => (z.object({
   total: z.int().optional(),
-});
+})))();
 export type SearchSummary = z.infer<typeof SearchSummarySchema>;

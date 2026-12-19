@@ -4,11 +4,27 @@ import * as z from "zod";
 import { getMetaOperation } from "./operations";
 export type ClientHeaders = Record<string, string>;
 export type ClientTokenProvider = string | (() => string | Promise<string>);
+export type ClientRequestContext = {
+  operation: ClientOperationShape;
+  input: Record<string, unknown>;
+  url: string;
+  /** Mutable: set or delete request headers here. */
+  headers: Headers;
+  init: RequestInit;
+};
+export type ClientResponseContext = ClientRequestContext & { response: Response; result: ClientResult<unknown> };
 export type ClientConfig = {
   baseUrl: string;
   fetch?: typeof fetch;
   headers?: ClientHeaders;
   bearerToken?: ClientTokenProvider;
+  credentials?: "include" | "omit" | "same-origin";
+  /** Return the data on success and throw a ClientError otherwise, instead of returning a ClientResult. */
+  throwOnError?: boolean;
+  /** Runs before every request, with the operation (its operationId, security...) and its headers. */
+  onRequest?: (context: ClientRequestContext) => void | Promise<void>;
+  /** Runs after every response, before the result is returned or thrown. */
+  onResponse?: (context: ClientResponseContext) => void | Promise<void>;
 };
 export type ClientOptions = {
   headers?: ClientHeaders;
@@ -16,22 +32,60 @@ export type ClientOptions = {
   bearerToken?: ClientTokenProvider;
 };
 export type ClientResultSuccess<T> = { success: true; status: number; response: Response; data: T };
-export type ClientResultFailure = { success: false; status: number; response: Response; data: unknown; issues?: z.core.$ZodIssue[] };
-export type ClientResult<T> = ClientResultSuccess<T> | ClientResultFailure;
+/** `error` is the body of a documented non-2xx response, when it matches its schema; `data` is the raw body. */
+export type ClientResultFailure<E = unknown> = { success: false; status: number; response: Response; data: unknown; error?: E; issues?: z.core.$ZodIssue[] };
+export type ClientResult<T, E = unknown> = ClientResultSuccess<T> | ClientResultFailure<E>;
 export type ClientOperationInput<Req> = { [K in keyof Req]?: Req[K] extends z.ZodType ? z.input<Req[K]> : never };
+type ClientContentBody<R> = R extends { content: infer Content }
+  ? Content extends Record<string, unknown> ? (Content["application/json"] extends z.ZodType ? z.output<Content["application/json"]> : never) : never
+  : never;
 export type ClientResponseData<Responses> = Responses extends Record<string, unknown>
-  ? { [K in keyof Responses as K extends `2${string}` ? K : never]: Responses[K] extends { content: infer Content } ? (Content extends Record<string, unknown> ? (Content["application/json"] extends z.ZodType ? z.infer<Content["application/json"]> : never) : never) : never } extends infer M
+  ? { [K in keyof Responses as K extends `2${string}` ? K : never]: ClientContentBody<Responses[K]> } extends infer M
     ? M[keyof M]
     : never
   : unknown;
+export type ClientErrorData<Responses> = Responses extends Record<string, unknown>
+  ? { [K in keyof Responses as K extends `2${string}` ? never : K]: ClientContentBody<Responses[K]> } extends infer M
+    ? M[keyof M]
+    : never
+  : unknown;
+/** What a call resolves to: the data when throwOnError is true, a ClientResult when it is false or unset. */
+export type ClientReturn<C, T, E> = C extends { throwOnError: true }
+  ? T
+  : C extends { throwOnError?: false | undefined }
+    ? ClientResult<T, E>
+    : T | ClientResult<T, E>;
 export type ClientOperationShape = {
+  operationId?: string;
   method: string;
   path: string;
   security?: readonly unknown[];
   request: Record<string, unknown>;
-  responses: Record<string, unknown>;
+  /** Response schemas; absent in a client generated without validation, which lists `statuses` instead. */
+  responses?: Record<string, unknown>;
+  statuses?: readonly string[];
 };
 type ClientSerialization = { in: string; name: string; style?: string; explode?: boolean };
+
+export class ClientError extends Error {
+  readonly status: number;
+  readonly operationId?: string;
+  readonly response: Response;
+  readonly data: unknown;
+  readonly error: unknown;
+  readonly issues?: z.core.$ZodIssue[];
+  constructor(operation: ClientOperationShape, result: ClientResultFailure) {
+    const name = operation.operationId ?? `${operation.method.toUpperCase()} ${operation.path}`;
+    super(result.issues ? `${name}: the ${result.status} response does not match its schema.` : `${name} failed with HTTP ${result.status}.`);
+    this.name = "ClientError";
+    this.status = result.status;
+    this.operationId = operation.operationId;
+    this.response = result.response;
+    this.data = result.data;
+    this.error = result.error;
+    this.issues = result.issues;
+  }
+}
 
 export function clientBuildUrl(config: ClientConfig, operation: ClientOperationShape, input: Record<string, unknown>): string {
   let path = operation.path;
@@ -89,32 +143,54 @@ async function clientResolveToken(token: ClientTokenProvider | undefined): Promi
   return typeof token === "function" ? await token() : token;
 }
 
-async function clientBuildHeaders(config: ClientConfig, operation: ClientOperationShape, input: Record<string, unknown>, options: ClientOptions | undefined, hasBody: boolean): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {};
-  for (const [key, value] of Object.entries(config.headers ?? {})) headers[key.toLowerCase()] = value;
+async function clientBuildHeaders(config: ClientConfig, operation: ClientOperationShape, input: Record<string, unknown>, options: ClientOptions | undefined, hasBody: boolean): Promise<Headers> {
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(config.headers ?? {})) headers.set(key, value);
   const inputHeaders = (input.headers ?? {}) as Record<string, unknown>;
   for (const [key, value] of Object.entries(inputHeaders)) {
-    if (value !== undefined) headers[key.toLowerCase()] = String(value);
+    if (value !== undefined) headers.set(key, String(value));
   }
-  for (const [key, value] of Object.entries(options?.headers ?? {})) headers[key.toLowerCase()] = value;
-  if (hasBody && !("content-type" in headers)) headers["content-type"] = "application/json";
+  for (const [key, value] of Object.entries(options?.headers ?? {})) headers.set(key, value);
+  if (hasBody && !headers.has("content-type")) headers.set("content-type", "application/json");
   const security = operation.security ?? [];
   if (security.length > 0) {
     const token = await clientResolveToken(options?.bearerToken ?? config.bearerToken);
-    if (token) headers.authorization = `Bearer ${token}`;
+    if (token) headers.set("authorization", `Bearer ${token}`);
   }
   const cookieHeader = clientCookieHeader(input);
-  if (cookieHeader) headers.cookie = cookieHeader;
+  if (cookieHeader) headers.set("cookie", cookieHeader);
   return headers;
 }
 
+/** Response keys that can describe `status`, most specific first. */
+function clientStatusKeys(status: number): string[] {
+  return [String(status), `${Math.floor(status / 100)}XX`, "default"];
+}
+
 export function clientMatchResponse(responses: Record<string, unknown>, status: number): { key: string; schema: Record<string, unknown> } | undefined {
-  const exact = String(status);
-  if (responses[exact] !== undefined) return { key: exact, schema: responses[exact] as Record<string, unknown> };
-  const range = `${Math.floor(status / 100)}XX`;
-  if (responses[range] !== undefined) return { key: range, schema: responses[range] as Record<string, unknown> };
-  if (responses.default !== undefined) return { key: "default", schema: responses.default as Record<string, unknown> };
-  return undefined;
+  const key = clientStatusKeys(status).find((candidate) => responses[candidate] !== undefined);
+  return key === undefined ? undefined : { key, schema: responses[key] as Record<string, unknown> };
+}
+
+// Only a 2xx response whose body passes its schema is a success; a documented error carries its parsed body as `error`.
+function clientResult(operation: ClientOperationShape, response: Response, data: unknown): ClientResult<unknown> {
+  const status = response.status;
+  const isSuccessStatus = status >= 200 && status < 300;
+  const success: ClientResultSuccess<unknown> = { success: true, status, response, data };
+  const failure: ClientResultFailure = { success: false, status, response, data };
+  if (!operation.responses) {
+    if (isSuccessStatus) return success;
+    const documented = clientStatusKeys(status).some((key) => operation.statuses?.includes(key));
+    return documented ? { ...failure, error: data } : failure;
+  }
+  const match = clientMatchResponse(operation.responses, status);
+  if (!match) return failure;
+  const content = match.schema.content as Record<string, z.ZodType> | undefined;
+  const schema = content?.["application/json"];
+  if (!schema) return isSuccessStatus ? success : failure;
+  const parsed = schema.safeParse(data);
+  if (!parsed.success) return { ...failure, issues: parsed.error.issues };
+  return isSuccessStatus ? { ...success, data: parsed.data } : { ...failure, error: parsed.data };
 }
 
 export async function clientRequest<Op extends ClientOperationShape, T = ClientResponseData<Op["responses"]>>(
@@ -122,42 +198,50 @@ export async function clientRequest<Op extends ClientOperationShape, T = ClientR
   operation: Op,
   input: ClientOperationInput<Op["request"]> = {},
   options?: ClientOptions,
-): Promise<ClientResult<T>> {
+): Promise<ClientResult<T, ClientErrorData<Op["responses"]>>> {
   const rawInput = input as Record<string, unknown>;
   const url = clientBuildUrl(config, operation, rawInput);
   const hasBody = rawInput.body !== undefined;
   const headers = await clientBuildHeaders(config, operation, rawInput, options, hasBody);
-  const fetchImpl = config.fetch ?? fetch;
-  const response = await fetchImpl(url, {
+  const init: RequestInit = {
     method: operation.method.toUpperCase(),
-    headers,
     body: hasBody ? JSON.stringify(rawInput.body) : undefined,
     signal: options?.signal,
-  });
-  const status = response.status;
+  };
+  if (config.credentials) init.credentials = config.credentials;
+  const context: ClientRequestContext = { operation, input: rawInput, url, headers, init };
+  await config.onRequest?.(context);
+  const headerRecord: Record<string, string> = {};
+  context.headers.forEach((value, key) => { headerRecord[key] = value; });
+  const fetchImpl = config.fetch ?? fetch;
+  const response = await fetchImpl(context.url, { ...context.init, headers: headerRecord });
   const contentType = response.headers.get("content-type") ?? "";
   let data: unknown;
   try {
-    data = contentType.includes("application/json") ? await response.json() : await response.text();
+    data = /[/+]json\b/i.test(contentType) ? await response.json() : await response.text();
   } catch {
+    // An unreadable body (bad JSON, aborted stream) is reported as an undefined body, not thrown.
     data = undefined;
   }
-  const match = clientMatchResponse(operation.responses, status);
-  if (!match) return { success: false, status, response, data };
-  const content = match.schema.content as Record<string, z.ZodType> | undefined;
-  const schema = content?.["application/json"];
-  if (!schema) return response.ok ? { success: true, status, response, data: data as T } : { success: false, status, response, data };
-  const parsed = schema.safeParse(data);
-  if (parsed.success) return { success: true, status, response, data: parsed.data as T };
-  return { success: false, status, response, data, issues: parsed.error.issues };
+  const result = clientResult(operation, response, data);
+  await config.onResponse?.({ ...context, response, result });
+  return result as ClientResult<T, ClientErrorData<Op["responses"]>>;
 }
 
-export async function getMeta(config: ClientConfig, input: ClientOperationInput<typeof getMetaOperation.request> = {}, options?: ClientOptions): Promise<ClientResult<ClientResponseData<typeof getMetaOperation.responses>>> {
-  return clientRequest(config, getMetaOperation, input, options);
+/** clientRequest, then throwOnError: the data, or a thrown ClientError. */
+export async function clientCall<Op extends ClientOperationShape>(config: ClientConfig, operation: Op, input: Record<string, unknown>, options?: ClientOptions): Promise<unknown> {
+  const result = await clientRequest(config, operation, input as ClientOperationInput<Op["request"]>, options);
+  if (!config.throwOnError) return result;
+  if (result.success) return result.data;
+  throw new ClientError(operation, result);
 }
 
-export function createClient(config: ClientConfig) {
+export async function getMeta<const C extends ClientConfig>(config: C, input: ClientOperationInput<typeof getMetaOperation["request"]> = {}, options?: ClientOptions): Promise<ClientReturn<C, ClientResponseData<typeof getMetaOperation["responses"]>, ClientErrorData<typeof getMetaOperation["responses"]>>> {
+  return clientCall(config, getMetaOperation, input, options) as Promise<ClientReturn<C, ClientResponseData<typeof getMetaOperation["responses"]>, ClientErrorData<typeof getMetaOperation["responses"]>>>;
+}
+
+export function createClient<const C extends ClientConfig>(config: C) {
   return {
-    getMeta: (input?: ClientOperationInput<typeof getMetaOperation.request>, options?: ClientOptions) => getMeta(config, input, options),
+    getMeta: (input?: ClientOperationInput<typeof getMetaOperation["request"]>, options?: ClientOptions) => getMeta(config, input, options),
   };
 }

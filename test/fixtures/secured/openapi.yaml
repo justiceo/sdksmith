@@ -1,0 +1,189 @@
+openapi: 3.1.0
+info:
+  title: Secured
+  version: 1.0.0
+security:
+  - bearer: []
+paths:
+  /health:
+    get:
+      operationId: health
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+  /items/{itemId}:
+    get:
+      operationId: itemGet
+      security:
+        - bearer: [items.read]
+        - session: []
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^it_[a-z0-9]+$"
+            example: it_1
+      responses:
+        "200":
+          description: The item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        default:
+          $ref: "#/components/responses/Error"
+  /items:
+    post:
+      operationId: itemCreate
+      security:
+        - bearer: [items.write]
+        - bearer: [items.admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ItemCreate"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+  /feed:
+    get:
+      operationId: feedGet
+      security:
+        - {}
+        - session: []
+      responses:
+        "200":
+          description: The feed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [personal]
+                properties:
+                  personal:
+                    type: boolean
+  /things/{id}:
+    get:
+      operationId: thingGet
+      security: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: query
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Seen
+  /hooks/payments:
+    post:
+      operationId: paymentHook
+      security:
+        - signature: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+              required: [event]
+              properties:
+                event:
+                  type: string
+      responses:
+        "204":
+          description: Received
+  /oauth/token:
+    post:
+      operationId: oauthToken
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type]
+              properties:
+                grant_type:
+                  type: string
+                code:
+                  type: string
+      responses:
+        "200":
+          description: Token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token]
+                properties:
+                  access_token:
+                    type: string
+components:
+  schemas:
+    Item:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+    ItemCreate:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: Shown to customers.
+        quantity:
+          type: integer
+          minimum: 1
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+    session:
+      type: apiKey
+      in: cookie
+      name: sid
+    signature:
+      type: apiKey
+      in: header
+      name: X-Signature

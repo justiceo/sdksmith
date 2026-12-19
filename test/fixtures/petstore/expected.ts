@@ -43,64 +43,64 @@ export const openApiMetadata = {
   ],
 } as const;
 
-export const ApiResponseSchema = z.object({
+export const ApiResponseSchema = /* @__PURE__ */ (() => (z.object({
   code: z.int32().optional(),
   message: z.string().optional(),
   type: z.string().optional(),
-});
+})))();
 export type ApiResponse = z.infer<typeof ApiResponseSchema>;
 
-export const CategorySchema = z.object({
+export const CategorySchema = /* @__PURE__ */ (() => (z.object({
   id: z.int().optional(),
   name: z.string().optional(),
-});
+})))();
 export type Category = z.infer<typeof CategorySchema>;
 
-export const OrderSchema = z.object({
+export const OrderSchema = /* @__PURE__ */ (() => (z.object({
   complete: z.boolean().optional(),
   id: z.int().optional(),
   petId: z.int().optional(),
   quantity: z.int32().optional(),
   shipDate: z.iso.datetime().optional(),
-  status: z.enum(["placed", "approved", "delivered"]).optional(),
-});
+  status: z.enum(["placed", "approved", "delivered"]).describe("Order Status").optional(),
+})))();
 export type Order = z.infer<typeof OrderSchema>;
 
-export const PetSchema = z.object({
+export const PetSchema = /* @__PURE__ */ (() => (z.object({
   category: CategorySchema.optional(),
   id: z.int().optional(),
   name: z.string(),
   photoUrls: z.array(z.string()),
-  status: z.enum(["available", "pending", "sold"]).optional(),
+  status: z.enum(["available", "pending", "sold"]).describe("pet status in the store").optional(),
   tags: z.array(z.lazy(() => TagSchema)).optional(),
-});
+})))();
 export type Pet = z.infer<typeof PetSchema>;
 
-export const TagSchema = z.object({
+export const TagSchema = /* @__PURE__ */ (() => (z.object({
   id: z.int().optional(),
   name: z.string().optional(),
-});
+})))();
 export type Tag = z.infer<typeof TagSchema>;
 
-export const UserSchema = z.object({
+export const UserSchema = /* @__PURE__ */ (() => (z.object({
   email: z.string().optional(),
   firstName: z.string().optional(),
   id: z.int().optional(),
   lastName: z.string().optional(),
   password: z.string().optional(),
   phone: z.string().optional(),
-  userStatus: z.int32().optional(),
+  userStatus: z.int32().describe("User Status").optional(),
   username: z.string().optional(),
-});
+})))();
 export type User = z.infer<typeof UserSchema>;
 
-export const PetRequestBody = PetSchema.optional();
+export const PetRequestBody = /* @__PURE__ */ (() => (PetSchema.optional()))();
 
-export const UserArrayRequestBody = z.array(UserSchema).optional();
+export const UserArrayRequestBody = /* @__PURE__ */ (() => (z.array(UserSchema).optional()))();
 
-export const api_keySecurity = z.object({ headers: z.object({ api_key: z.string() }) });
+export const api_keySecurity = /* @__PURE__ */ (() => (z.object({ headers: z.object({ api_key: z.string() }) })))();
 
-export const petstore_authSecurity = z.object({ headers: z.object({ authorization: z.string().regex(new RegExp("^Bearer .+$")) }) });
+export const petstore_authSecurity = /* @__PURE__ */ (() => (z.object({ headers: z.object({ authorization: z.string().regex(new RegExp("^Bearer .+$")) }) })))();
 
 export const updatePetOperation = {
   operationId: "updatePet",
@@ -140,6 +140,8 @@ export const updatePetOperation = {
 } as const;
 export type UpdatePetRequest = typeof updatePetOperation.request;
 export type UpdatePetResponses = typeof updatePetOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type UpdatePetInput = NonNullable<z.output<typeof updatePetOperation.request.body>>;
 
 export const addPetOperation = {
   operationId: "addPet",
@@ -176,8 +178,10 @@ export const addPetOperation = {
 } as const;
 export type AddPetRequest = typeof addPetOperation.request;
 export type AddPetResponses = typeof addPetOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type AddPetInput = NonNullable<z.output<typeof addPetOperation.request.body>>;
 
-export const findPetsByStatusOperation = {
+export const findPetsByStatusOperation = /* @__PURE__ */ (() => ({
   operationId: "findPetsByStatus",
   method: "get",
   path: "/pet/findByStatus",
@@ -189,7 +193,7 @@ export const findPetsByStatusOperation = {
   ],
   request: {
     query: z.object({
-      status: z.enum(["available", "pending", "sold"]).default("available"),
+      status: z.enum(["available", "pending", "sold"]).default("available").describe("Status values that need to be considered for filter"),
     }),
     serialization: [
       {
@@ -215,11 +219,13 @@ export const findPetsByStatusOperation = {
   },
   summary: "Finds Pets by status.",
   description: "Multiple status values can be provided with comma separated strings.",
-} as const;
+} as const))();
 export type FindPetsByStatusRequest = typeof findPetsByStatusOperation.request;
 export type FindPetsByStatusResponses = typeof findPetsByStatusOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type FindPetsByStatusInput = z.output<typeof findPetsByStatusOperation.request.query>;
 
-export const findPetsByTagsOperation = {
+export const findPetsByTagsOperation = /* @__PURE__ */ (() => ({
   operationId: "findPetsByTags",
   method: "get",
   path: "/pet/findByTags",
@@ -231,7 +237,7 @@ export const findPetsByTagsOperation = {
   ],
   request: {
     query: z.object({
-      tags: z.array(z.string()),
+      tags: z.array(z.string()).describe("Tags to filter by"),
     }),
     serialization: [
       {
@@ -257,11 +263,13 @@ export const findPetsByTagsOperation = {
   },
   summary: "Finds Pets by tags.",
   description: "Multiple tags can be provided with comma separated strings. Use tag1, tag2, tag3 for testing.",
-} as const;
+} as const))();
 export type FindPetsByTagsRequest = typeof findPetsByTagsOperation.request;
 export type FindPetsByTagsResponses = typeof findPetsByTagsOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type FindPetsByTagsInput = z.output<typeof findPetsByTagsOperation.request.query>;
 
-export const getPetByIdOperation = {
+export const getPetByIdOperation = /* @__PURE__ */ (() => ({
   operationId: "getPetById",
   method: "get",
   path: "/pet/{petId}",
@@ -276,7 +284,7 @@ export const getPetByIdOperation = {
   ],
   request: {
     params: z.object({
-      petId: z.int(),
+      petId: z.int().describe("ID of pet to return"),
     }),
   },
   responses: {
@@ -298,11 +306,13 @@ export const getPetByIdOperation = {
   },
   summary: "Find pet by ID.",
   description: "Returns a single pet.",
-} as const;
+} as const))();
 export type GetPetByIdRequest = typeof getPetByIdOperation.request;
 export type GetPetByIdResponses = typeof getPetByIdOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type GetPetByIdInput = z.output<typeof getPetByIdOperation.request.params>;
 
-export const updatePetWithFormOperation = {
+export const updatePetWithFormOperation = /* @__PURE__ */ (() => ({
   operationId: "updatePetWithForm",
   method: "post",
   path: "/pet/{petId}",
@@ -314,11 +324,11 @@ export const updatePetWithFormOperation = {
   ],
   request: {
     params: z.object({
-      petId: z.int(),
+      petId: z.int().describe("ID of pet that needs to be updated"),
     }),
     query: z.object({
-      name: z.string().optional(),
-      status: z.string().optional(),
+      name: z.string().describe("Name of pet that needs to be updated").optional(),
+      status: z.string().describe("Status of pet that needs to be updated").optional(),
     }),
   },
   responses: {
@@ -337,11 +347,13 @@ export const updatePetWithFormOperation = {
   },
   summary: "Updates a pet in the store with form data.",
   description: "Updates a pet resource based on the form data.",
-} as const;
+} as const))();
 export type UpdatePetWithFormRequest = typeof updatePetWithFormOperation.request;
 export type UpdatePetWithFormResponses = typeof updatePetWithFormOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type UpdatePetWithFormInput = z.output<typeof updatePetWithFormOperation.request.params> & z.output<typeof updatePetWithFormOperation.request.query>;
 
-export const deletePetOperation = {
+export const deletePetOperation = /* @__PURE__ */ (() => ({
   operationId: "deletePet",
   method: "delete",
   path: "/pet/{petId}",
@@ -353,7 +365,7 @@ export const deletePetOperation = {
   ],
   request: {
     params: z.object({
-      petId: z.int(),
+      petId: z.int().describe("Pet id to delete"),
     }),
     headers: z.object({
       api_key: z.string().optional(),
@@ -372,11 +384,13 @@ export const deletePetOperation = {
   },
   summary: "Deletes a pet.",
   description: "Delete a pet.",
-} as const;
+} as const))();
 export type DeletePetRequest = typeof deletePetOperation.request;
 export type DeletePetResponses = typeof deletePetOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type DeletePetInput = z.output<typeof deletePetOperation.request.params>;
 
-export const uploadFileOperation = {
+export const uploadFileOperation = /* @__PURE__ */ (() => ({
   operationId: "uploadFile",
   method: "post",
   path: "/pet/{petId}/uploadImage",
@@ -388,10 +402,10 @@ export const uploadFileOperation = {
   ],
   request: {
     params: z.object({
-      petId: z.int(),
+      petId: z.int().describe("ID of pet to update"),
     }),
     query: z.object({
-      additionalMetadata: z.string().optional(),
+      additionalMetadata: z.string().describe("Additional Metadata").optional(),
     }),
   },
   responses: {
@@ -413,11 +427,13 @@ export const uploadFileOperation = {
   },
   summary: "Uploads an image.",
   description: "Upload image of the pet.",
-} as const;
+} as const))();
 export type UploadFileRequest = typeof uploadFileOperation.request;
 export type UploadFileResponses = typeof uploadFileOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type UploadFileInput = z.output<typeof uploadFileOperation.request.params> & z.output<typeof uploadFileOperation.request.query>;
 
-export const getInventoryOperation = {
+export const getInventoryOperation = /* @__PURE__ */ (() => ({
   operationId: "getInventory",
   method: "get",
   path: "/store/inventory",
@@ -441,11 +457,13 @@ export const getInventoryOperation = {
   },
   summary: "Returns pet inventories by status.",
   description: "Returns a map of status codes to quantities.",
-} as const;
+} as const))();
 export type GetInventoryRequest = typeof getInventoryOperation.request;
 export type GetInventoryResponses = typeof getInventoryOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type GetInventoryInput = Record<string, never>;
 
-export const placeOrderOperation = {
+export const placeOrderOperation = /* @__PURE__ */ (() => ({
   operationId: "placeOrder",
   method: "post",
   path: "/store/order",
@@ -472,18 +490,20 @@ export const placeOrderOperation = {
   },
   summary: "Place an order for a pet.",
   description: "Place a new order in the store.",
-} as const;
+} as const))();
 export type PlaceOrderRequest = typeof placeOrderOperation.request;
 export type PlaceOrderResponses = typeof placeOrderOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type PlaceOrderInput = Partial<NonNullable<z.output<typeof placeOrderOperation.request.body>>>;
 
-export const getOrderByIdOperation = {
+export const getOrderByIdOperation = /* @__PURE__ */ (() => ({
   operationId: "getOrderById",
   method: "get",
   path: "/store/order/{orderId}",
   tags: ["store"],
   request: {
     params: z.object({
-      orderId: z.int(),
+      orderId: z.int().describe("ID of order that needs to be fetched"),
     }),
   },
   responses: {
@@ -505,18 +525,20 @@ export const getOrderByIdOperation = {
   },
   summary: "Find purchase order by ID.",
   description: "For valid response try integer IDs with value <= 5 or > 10. Other values will generate exceptions.",
-} as const;
+} as const))();
 export type GetOrderByIdRequest = typeof getOrderByIdOperation.request;
 export type GetOrderByIdResponses = typeof getOrderByIdOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type GetOrderByIdInput = z.output<typeof getOrderByIdOperation.request.params>;
 
-export const deleteOrderOperation = {
+export const deleteOrderOperation = /* @__PURE__ */ (() => ({
   operationId: "deleteOrder",
   method: "delete",
   path: "/store/order/{orderId}",
   tags: ["store"],
   request: {
     params: z.object({
-      orderId: z.int(),
+      orderId: z.int().describe("ID of the order that needs to be deleted"),
     }),
   },
   responses: {
@@ -535,11 +557,13 @@ export const deleteOrderOperation = {
   },
   summary: "Delete purchase order by identifier.",
   description: "For valid response try integer IDs with value < 1000. Anything above 1000 or non-integers will generate API errors.",
-} as const;
+} as const))();
 export type DeleteOrderRequest = typeof deleteOrderOperation.request;
 export type DeleteOrderResponses = typeof deleteOrderOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type DeleteOrderInput = z.output<typeof deleteOrderOperation.request.params>;
 
-export const createUserOperation = {
+export const createUserOperation = /* @__PURE__ */ (() => ({
   operationId: "createUser",
   method: "post",
   path: "/user",
@@ -560,11 +584,13 @@ export const createUserOperation = {
   },
   summary: "Create user.",
   description: "This can only be done by the logged in user.",
-} as const;
+} as const))();
 export type CreateUserRequest = typeof createUserOperation.request;
 export type CreateUserResponses = typeof createUserOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type CreateUserInput = Partial<NonNullable<z.output<typeof createUserOperation.request.body>>>;
 
-export const createUsersWithListInputOperation = {
+export const createUsersWithListInputOperation = /* @__PURE__ */ (() => ({
   operationId: "createUsersWithListInput",
   method: "post",
   path: "/user/createWithList",
@@ -585,19 +611,21 @@ export const createUsersWithListInputOperation = {
   },
   summary: "Creates list of users with given input array.",
   description: "Creates list of users with given input array.",
-} as const;
+} as const))();
 export type CreateUsersWithListInputRequest = typeof createUsersWithListInputOperation.request;
 export type CreateUsersWithListInputResponses = typeof createUsersWithListInputOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type CreateUsersWithListInputInput = { body?: NonNullable<z.output<typeof createUsersWithListInputOperation.request.body>> };
 
-export const loginUserOperation = {
+export const loginUserOperation = /* @__PURE__ */ (() => ({
   operationId: "loginUser",
   method: "get",
   path: "/user/login",
   tags: ["user"],
   request: {
     query: z.object({
-      password: z.string().optional(),
-      username: z.string().optional(),
+      password: z.string().describe("The password for login in clear text").optional(),
+      username: z.string().describe("The user name for login").optional(),
     }),
   },
   responses: {
@@ -620,9 +648,11 @@ export const loginUserOperation = {
   },
   summary: "Logs user into the system.",
   description: "Log into the system.",
-} as const;
+} as const))();
 export type LoginUserRequest = typeof loginUserOperation.request;
 export type LoginUserResponses = typeof loginUserOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type LoginUserInput = z.output<typeof loginUserOperation.request.query>;
 
 export const logoutUserOperation = {
   operationId: "logoutUser",
@@ -643,15 +673,17 @@ export const logoutUserOperation = {
 } as const;
 export type LogoutUserRequest = typeof logoutUserOperation.request;
 export type LogoutUserResponses = typeof logoutUserOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type LogoutUserInput = Record<string, never>;
 
-export const getUserByNameOperation = {
+export const getUserByNameOperation = /* @__PURE__ */ (() => ({
   operationId: "getUserByName",
   method: "get",
   path: "/user/{username}",
   tags: ["user"],
   request: {
     params: z.object({
-      username: z.string(),
+      username: z.string().describe("The name that needs to be fetched. Use user1 for testing"),
     }),
   },
   responses: {
@@ -673,18 +705,20 @@ export const getUserByNameOperation = {
   },
   summary: "Get user by user name.",
   description: "Get user detail based on username.",
-} as const;
+} as const))();
 export type GetUserByNameRequest = typeof getUserByNameOperation.request;
 export type GetUserByNameResponses = typeof getUserByNameOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type GetUserByNameInput = z.output<typeof getUserByNameOperation.request.params>;
 
-export const updateUserOperation = {
+export const updateUserOperation = /* @__PURE__ */ (() => ({
   operationId: "updateUser",
   method: "put",
   path: "/user/{username}",
   tags: ["user"],
   request: {
     params: z.object({
-      username: z.string(),
+      username: z.string().describe("name that need to be deleted"),
     }),
     body: UserSchema.optional(),
   },
@@ -704,18 +738,20 @@ export const updateUserOperation = {
   },
   summary: "Update user resource.",
   description: "This can only be done by the logged in user.",
-} as const;
+} as const))();
 export type UpdateUserRequest = typeof updateUserOperation.request;
 export type UpdateUserResponses = typeof updateUserOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type UpdateUserInput = { [K in keyof z.output<typeof updateUserOperation.request.params> as K extends "username" ? "path_username" : K]: z.output<typeof updateUserOperation.request.params>[K] } & Partial<NonNullable<z.output<typeof updateUserOperation.request.body>>>;
 
-export const deleteUserOperation = {
+export const deleteUserOperation = /* @__PURE__ */ (() => ({
   operationId: "deleteUser",
   method: "delete",
   path: "/user/{username}",
   tags: ["user"],
   request: {
     params: z.object({
-      username: z.string(),
+      username: z.string().describe("The name that needs to be deleted"),
     }),
   },
   responses: {
@@ -734,9 +770,11 @@ export const deleteUserOperation = {
   },
   summary: "Delete user resource.",
   description: "This can only be done by the logged in user.",
-} as const;
+} as const))();
 export type DeleteUserRequest = typeof deleteUserOperation.request;
 export type DeleteUserResponses = typeof deleteUserOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type DeleteUserInput = z.output<typeof deleteUserOperation.request.params>;
 
 export const routes = [updatePetOperation, addPetOperation, findPetsByStatusOperation, findPetsByTagsOperation, getPetByIdOperation, updatePetWithFormOperation, deletePetOperation, uploadFileOperation, getInventoryOperation, placeOrderOperation, getOrderByIdOperation, deleteOrderOperation, createUserOperation, createUsersWithListInputOperation, loginUserOperation, logoutUserOperation, getUserByNameOperation, updateUserOperation, deleteUserOperation] as const;
 type GeneratedRouteOperation = { method: string; path: string; request?: unknown };
@@ -762,15 +800,28 @@ export type RouteRequest = {
 };
 type RouteMatcherNode = { operation?: RouteOperation; literals: Record<string, RouteMatcherNode>; param?: { name: string; node: RouteMatcherNode } };
 type RouteMatcher = { exact: Record<string, RouteOperation>; dynamic: Record<string, Record<number, RouteMatcherNode>> };
-type RouteCandidate = { operation: RouteOperation; params: Record<string, unknown>; decodeFailed: boolean };
+export type RouteCandidate = { operation: RouteOperation; params: Record<string, unknown>; decodeFailed: boolean };
+export type RouteParseOptions = { readBody?: boolean; body?: z.ZodType };
 
 const routeMatcher = buildRouteMatcher(routes);
 
-export async function getRoute(request: RouteRequest, options: { readBody?: boolean } = {}): Promise<RouteMatchResult> {
-  const method = request.method.toLowerCase();
-  const pathname = routeRequestPathname(request);
-  const candidate = matchRoute(method, pathname);
-  if (!candidate) return { success: false, error: { code: "notFound", message: `No route matched ${method.toUpperCase()} ${pathname}.` } };
+/** Matches and validates in one step. */
+export async function getRoute(request: RouteRequest, options: RouteParseOptions = {}): Promise<RouteMatchResult> {
+  const candidate = findRoute(request);
+  if (!candidate) {
+    const method = request.method.toUpperCase();
+    return { success: false, error: { code: "notFound", message: `No route matched ${method} ${routeRequestPathname(request)}.` } };
+  }
+  return parseRoute(request, candidate, options);
+}
+
+/** Matches method and path only; nothing is validated, so a caller can authenticate first. */
+export function findRoute(request: RouteRequest): RouteCandidate | undefined {
+  return matchRoute(request.method.toLowerCase(), routeRequestPathname(request));
+}
+
+/** Validates a matched request's parts. `body` replaces the operation's body schema (a refined one, say). */
+export async function parseRoute(request: RouteRequest, candidate: RouteCandidate, options: RouteParseOptions = {}): Promise<RouteMatchResult> {
   const operation = candidate.operation;
   if (candidate.decodeFailed) {
     return {
@@ -781,7 +832,7 @@ export async function getRoute(request: RouteRequest, options: { readBody?: bool
   const query = routeQueryValues(request);
   const headers = routeHeaderValues(request.headers);
   const cookies = routeCookieValues(request, headers);
-  const requestSchemas = operation.request as Partial<Record<"params" | "query" | "headers" | "cookies" | "body", z.ZodType>>;
+  const requestSchemas = operation.request as Partial<Record<"params" | "query" | "headers" | "cookies", z.ZodType>> & { body?: unknown };
   const parsedParams = validateRouteInput(operation, "params", requestSchemas.params, candidate.params);
   if (!parsedParams.success) return parsedParams;
   const parsedQuery = validateRouteInput(operation, "query", requestSchemas.query, query);
@@ -792,7 +843,11 @@ export async function getRoute(request: RouteRequest, options: { readBody?: bool
   if (!parsedCookies.success) return parsedCookies;
   const bodyResult = await routeBodyValue(request, operation, options.readBody !== false);
   if (!bodyResult.success) return bodyResult;
-  const parsedBody = validateRouteInput(operation, "body", requestSchemas.body, bodyResult.value);
+  const bodySchema = routeBodySchema(options.body ?? requestSchemas.body, headers, bodyResult.value);
+  if (bodySchema === false) {
+    return { success: false, error: { code: "body", message: `Content type ${String(headers["content-type"] ?? "(none)")} is not accepted.`, operation, cause: undefined } };
+  }
+  const parsedBody = validateRouteInput(operation, "body", bodySchema, bodyResult.value);
   if (!parsedBody.success) return parsedBody;
   return {
     success: true,
@@ -803,6 +858,18 @@ export async function getRoute(request: RouteRequest, options: { readBody?: bool
     cookies: parsedCookies.value,
     body: parsedBody.value,
   };
+}
+
+// An operation with several request media types has a map of body schemas; the request's content type picks one.
+// false: the content type is not one of them.
+function routeBodySchema(schema: unknown, headers: Record<string, unknown>, body: unknown): z.ZodType | undefined | false {
+  if (schema === undefined || schema instanceof z.ZodType) return schema;
+  const schemas = schema as Record<string, z.ZodType>;
+  const contentType = String(headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+  const key = Object.keys(schemas).find((mediaType) => mediaType.toLowerCase() === contentType);
+  if (key !== undefined) return schemas[key];
+  if (body === undefined && contentType === "") return Object.values(schemas)[0];
+  return false;
 }
 
 function buildRouteMatcher(items: readonly RouteOperation[]): RouteMatcher {

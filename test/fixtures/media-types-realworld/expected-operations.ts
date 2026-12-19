@@ -3,7 +3,7 @@
 import * as z from "zod";
 import { ImportResultSchema, JsonImportSchema } from "./schema";
 
-export const importDocumentOperation = {
+export const importDocumentOperation = /* @__PURE__ */ (() => ({
   operationId: "importDocument",
   method: "post",
   path: "/imports",
@@ -18,6 +18,8 @@ export const importDocumentOperation = {
       },
     },
   },
-} as const;
+} as const))();
 export type ImportDocumentRequest = typeof importDocumentOperation.request;
 export type ImportDocumentResponses = typeof importDocumentOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type ImportDocumentInput = Partial<NonNullable<z.output<typeof importDocumentOperation.request.body>>>;

@@ -19,6 +19,14 @@ interface CliOptions {
   includeServer: boolean;
   includeMcp: boolean;
   includeMcpWorker: boolean;
+  includeMcpOauth: boolean;
+  clientValidation?: "full" | "none";
+  noDescriptions: boolean;
+  noPure: boolean;
+  includeTags: string[];
+  excludeTags: string[];
+  operationIds: string[];
+  onlyMcp: boolean;
   noOperationTypes: boolean;
   noSecurityValidators: boolean;
   noMetadata: boolean;
@@ -35,7 +43,7 @@ type ParsedCli = CliOptions | { action: "help" } | { action: "version" };
 
 const usage = `Usage: sdksmith --input <path> --output <dir> [options]
 
-Convert an OpenAPI 3.0.x or 3.1.x YAML/JSON document into Zod 4 validators.
+Convert an OpenAPI 3.0.x, 3.1.x or 3.2.x YAML/JSON document into Zod 4 validators.
 
 Required:
   --input <path>              OpenAPI YAML or JSON file.
@@ -53,6 +61,14 @@ Options:
   --include-server            Emit a typed server stub with handler registration and test helpers (api/server.ts).
   --include-mcp               Emit an MCP server exposing each operation as a tool (api/mcp.ts; implies the client).
   --include-mcp-worker        Also emit a Cloudflare Workers entry point for the MCP server (api/mcp-worker.ts).
+  --include-mcp-oauth         Emit an OAuth authorization server for MCP clients (api/mcp-oauth.ts).
+  --client-validation <mode>  full (default) or none: a client that validates nothing and imports no schemas.
+  --no-descriptions           Leave OpenAPI descriptions out of the Zod schemas (and MCP tool schemas).
+  --no-pure                   Don't mark generated constants @__PURE__ for tree-shaking.
+  --include-tag <tag>         Keep only operations with this tag. Repeatable.
+  --exclude-tag <tag>         Drop operations with this tag. Repeatable.
+  --operation <operationId>   Keep only this operation. Repeatable.
+  --only-mcp                  Keep only operations that get an MCP tool (x-mcp).
   --no-operation-types        Skip inferred operation request and response types.
   --no-security-validators    Skip security credential validators.
   --no-metadata               Skip document metadata export.
@@ -102,6 +118,13 @@ function parseArgs(argv: string[]): ParsedCli {
     includeServer: false,
     includeMcp: false,
     includeMcpWorker: false,
+    includeMcpOauth: false,
+    noDescriptions: false,
+    noPure: false,
+    includeTags: [],
+    excludeTags: [],
+    operationIds: [],
+    onlyMcp: false,
     noOperationTypes: false,
     noSecurityValidators: false,
     noMetadata: false,
@@ -163,6 +186,39 @@ function parseArgs(argv: string[]): ParsedCli {
         break;
       case "--include-mcp-worker":
         options.includeMcpWorker = true;
+        break;
+      case "--include-mcp-oauth":
+        options.includeMcpOauth = true;
+        break;
+      case "--client-validation": {
+        const mode = requireValue(arg, value);
+        index += 1;
+        if (mode !== "full" && mode !== "none") {
+          throw new Error(`--client-validation must be full or none, got: ${mode}`);
+        }
+        options.clientValidation = mode;
+        break;
+      }
+      case "--no-descriptions":
+        options.noDescriptions = true;
+        break;
+      case "--no-pure":
+        options.noPure = true;
+        break;
+      case "--include-tag":
+        options.includeTags.push(requireValue(arg, value));
+        index += 1;
+        break;
+      case "--exclude-tag":
+        options.excludeTags.push(requireValue(arg, value));
+        index += 1;
+        break;
+      case "--operation":
+        options.operationIds.push(requireValue(arg, value));
+        index += 1;
+        break;
+      case "--only-mcp":
+        options.onlyMcp = true;
         break;
       case "--no-operation-types":
         options.noOperationTypes = true;
@@ -249,6 +305,14 @@ async function main(): Promise<void> {
     includeServer: cliOptions.includeServer,
     includeMcp: cliOptions.includeMcp,
     includeMcpWorker: cliOptions.includeMcpWorker,
+    includeMcpOauth: cliOptions.includeMcpOauth,
+    clientValidation: cliOptions.clientValidation,
+    includeDescriptions: !cliOptions.noDescriptions,
+    pureAnnotations: !cliOptions.noPure,
+    includeTags: cliOptions.includeTags,
+    excludeTags: cliOptions.excludeTags,
+    operationIds: cliOptions.operationIds,
+    onlyMcp: cliOptions.onlyMcp,
     includeOperationTypes: !cliOptions.noOperationTypes,
     includeSecurityValidators: !cliOptions.noSecurityValidators,
     includeDocumentMetadata: !cliOptions.noMetadata,

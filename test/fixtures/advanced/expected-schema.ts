@@ -81,7 +81,7 @@ export const openApiMetadata = {
   openapi: "3.1.0",
 } as const;
 
-export const ConditionalValueSchema = z.unknown().superRefine((value, ctx) => __sdksmithConditional(value, ctx, z.object({
+export const ConditionalValueSchema = /* @__PURE__ */ (() => (z.unknown().superRefine((value, ctx) => __sdksmithConditional(value, ctx, z.object({
   mode: z.literal("strict"),
 }), z.object({
   strictValue: z.string(),
@@ -89,10 +89,10 @@ export const ConditionalValueSchema = z.unknown().superRefine((value, ctx) => __
   relaxedValue: z.string(),
 }))).pipe(z.object({
   mode: z.string().optional(),
-}));
+}))))();
 export type ConditionalValue = z.infer<typeof ConditionalValueSchema>;
 
-export const ContactChoiceSchema = z.unknown().superRefine((value, ctx) => __sdksmithOneOf(value, ctx, [z.object({
+export const ContactChoiceSchema = /* @__PURE__ */ (() => (z.unknown().superRefine((value, ctx) => __sdksmithOneOf(value, ctx, [z.object({
   email: z.email(),
 }), z.object({
   phone: z.string(),
@@ -100,28 +100,28 @@ export const ContactChoiceSchema = z.unknown().superRefine((value, ctx) => __sdk
   email: z.email(),
 }), z.object({
   phone: z.string(),
-})]));
+})]))))();
 export type ContactChoice = z.infer<typeof ContactChoiceSchema>;
 
-export const ContainsNumberSchema = z.array(z.number()).superRefine((items, ctx) => __sdksmithContains(items, ctx, z.int(), 2, 3));
+export const ContainsNumberSchema = /* @__PURE__ */ (() => (z.array(z.number()).superRefine((items, ctx) => __sdksmithContains(items, ctx, z.int(), 2, 3))))();
 export type ContainsNumber = z.infer<typeof ContainsNumberSchema>;
 
-export const DependentSchemaSchema = z.object({
+export const DependentSchemaSchema = /* @__PURE__ */ (() => (z.object({
   kind: z.string().optional(),
 }).superRefine((value, ctx) => __sdksmithDependentSchemas(value, ctx, [["kind", z.object({
   value: z.string(),
-})]]));
+})]]))))();
 export type Dependent = z.infer<typeof DependentSchemaSchema>;
 
-export const FlexibleTupleSchema = z.tuple([z.string(), z.int()], z.boolean());
+export const FlexibleTupleSchema = /* @__PURE__ */ (() => (z.tuple([z.string(), z.int()], z.boolean())))();
 export type FlexibleTuple = z.infer<typeof FlexibleTupleSchema>;
 
-export const PatternedMapSchema = z.record(z.string(), z.unknown()).refine((value) => Object.keys(value).length >= 1, { message: "Expected at least 1 properties." }).refine((value) => Object.keys(value).length <= 3, { message: "Expected at most 3 properties." }).superRefine((value, ctx) => __sdksmithPropertyNames(value, ctx, z.string().regex(new RegExp("^[a-z-]+$")))).superRefine((value, ctx) => __sdksmithPatternProperties(value, ctx, [[new RegExp("^x-"), z.int()]])).superRefine((value, ctx) => __sdksmithDependentRequired(value, ctx, {
+export const PatternedMapSchema = /* @__PURE__ */ (() => (z.record(z.string(), z.unknown()).refine((value) => Object.keys(value).length >= 1, { message: "Expected at least 1 properties." }).refine((value) => Object.keys(value).length <= 3, { message: "Expected at most 3 properties." }).superRefine((value, ctx) => __sdksmithPropertyNames(value, ctx, z.string().regex(new RegExp("^[a-z-]+$")))).superRefine((value, ctx) => __sdksmithPatternProperties(value, ctx, [[new RegExp("^x-"), z.int()]])).superRefine((value, ctx) => __sdksmithDependentRequired(value, ctx, {
   "credit-card": ["billing-address"],
-}));
+}))))();
 export type PatternedMap = z.infer<typeof PatternedMapSchema>;
 
-export const UniqueDeepSchema = z.array(z.object({
+export const UniqueDeepSchema = /* @__PURE__ */ (() => (z.array(z.object({
   id: z.string().optional(),
-})).superRefine((items, ctx) => __sdksmithUniqueItems(items, ctx));
+})).superRefine((items, ctx) => __sdksmithUniqueItems(items, ctx))))();
 export type UniqueDeep = z.infer<typeof UniqueDeepSchema>;

@@ -18,28 +18,28 @@ export const openApiMetadata = {
   openapi: "3.1.0",
 } as const;
 
-export const EventSchema = z.unknown().superRefine((value, ctx) => __sdksmithOneOf(value, ctx, [z.lazy(() => UserCreatedEventSchema), z.lazy(() => UserDeletedEventSchema)])).pipe(z.union([z.lazy(() => UserCreatedEventSchema), z.lazy(() => UserDeletedEventSchema)]));
+export const EventSchema = /* @__PURE__ */ (() => (z.unknown().superRefine((value, ctx) => __sdksmithOneOf(value, ctx, [z.lazy(() => UserCreatedEventSchema), z.lazy(() => UserDeletedEventSchema)])).pipe(z.union([z.lazy(() => UserCreatedEventSchema), z.lazy(() => UserDeletedEventSchema)]))))();
 export type Event = z.infer<typeof EventSchema>;
 
-export const SearchResultSchema = z.union([z.lazy(() => UserCreatedEventSchema), z.object({
+export const SearchResultSchema = /* @__PURE__ */ (() => (z.union([z.lazy(() => UserCreatedEventSchema), z.object({
   cursor: z.string(),
-})]);
+})])))();
 export type SearchResult = z.infer<typeof SearchResultSchema>;
 
-export const UserSchema = z.object({
+export const UserSchema = /* @__PURE__ */ (() => (z.object({
   email: z.email().optional(),
   id: z.string(),
-});
+})))();
 export type User = z.infer<typeof UserSchema>;
 
-export const UserCreatedEventSchema = z.object({
+export const UserCreatedEventSchema = /* @__PURE__ */ (() => (z.object({
   type: z.literal("user.created"),
   user: UserSchema,
-});
+})))();
 export type UserCreatedEvent = z.infer<typeof UserCreatedEventSchema>;
 
-export const UserDeletedEventSchema = z.object({
+export const UserDeletedEventSchema = /* @__PURE__ */ (() => (z.object({
   id: z.string(),
   type: z.literal("user.deleted"),
-});
+})))();
 export type UserDeletedEvent = z.infer<typeof UserDeletedEventSchema>;

@@ -43,61 +43,61 @@ export const openApiMetadata = {
   ],
 } as const;
 
-export const ApiResponseSchema = z.object({
+export const ApiResponseSchema = /* @__PURE__ */ (() => (z.object({
   code: z.int32().optional(),
   message: z.string().optional(),
   type: z.string().optional(),
-});
+})))();
 export type ApiResponse = z.infer<typeof ApiResponseSchema>;
 
-export const CategorySchema = z.object({
+export const CategorySchema = /* @__PURE__ */ (() => (z.object({
   id: z.int().optional(),
   name: z.string().optional(),
-});
+})))();
 export type Category = z.infer<typeof CategorySchema>;
 
-export const OrderSchema = z.object({
+export const OrderSchema = /* @__PURE__ */ (() => (z.object({
   complete: z.boolean().optional(),
   id: z.int().optional(),
   petId: z.int().optional(),
   quantity: z.int32().optional(),
   shipDate: z.iso.datetime().optional(),
-  status: z.enum(["placed", "approved", "delivered"]).optional(),
-});
+  status: z.enum(["placed", "approved", "delivered"]).describe("Order Status").optional(),
+})))();
 export type Order = z.infer<typeof OrderSchema>;
 
-export const PetSchema = z.object({
+export const PetSchema = /* @__PURE__ */ (() => (z.object({
   category: CategorySchema.optional(),
   id: z.int().optional(),
   name: z.string(),
   photoUrls: z.array(z.string()),
-  status: z.enum(["available", "pending", "sold"]).optional(),
+  status: z.enum(["available", "pending", "sold"]).describe("pet status in the store").optional(),
   tags: z.array(z.lazy(() => TagSchema)).optional(),
-});
+})))();
 export type Pet = z.infer<typeof PetSchema>;
 
-export const TagSchema = z.object({
+export const TagSchema = /* @__PURE__ */ (() => (z.object({
   id: z.int().optional(),
   name: z.string().optional(),
-});
+})))();
 export type Tag = z.infer<typeof TagSchema>;
 
-export const UserSchema = z.object({
+export const UserSchema = /* @__PURE__ */ (() => (z.object({
   email: z.string().optional(),
   firstName: z.string().optional(),
   id: z.int().optional(),
   lastName: z.string().optional(),
   password: z.string().optional(),
   phone: z.string().optional(),
-  userStatus: z.int32().optional(),
+  userStatus: z.int32().describe("User Status").optional(),
   username: z.string().optional(),
-});
+})))();
 export type User = z.infer<typeof UserSchema>;
 
-export const PetRequestBody = PetSchema.optional();
+export const PetRequestBody = /* @__PURE__ */ (() => (PetSchema.optional()))();
 
-export const UserArrayRequestBody = z.array(UserSchema).optional();
+export const UserArrayRequestBody = /* @__PURE__ */ (() => (z.array(UserSchema).optional()))();
 
-export const api_keySecurity = z.object({ headers: z.object({ api_key: z.string() }) });
+export const api_keySecurity = /* @__PURE__ */ (() => (z.object({ headers: z.object({ api_key: z.string() }) })))();
 
-export const petstore_authSecurity = z.object({ headers: z.object({ authorization: z.string().regex(new RegExp("^Bearer .+$")) }) });
+export const petstore_authSecurity = /* @__PURE__ */ (() => (z.object({ headers: z.object({ authorization: z.string().regex(new RegExp("^Bearer .+$")) }) })))();

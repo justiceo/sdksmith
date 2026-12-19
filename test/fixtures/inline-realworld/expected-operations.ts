@@ -2,7 +2,7 @@
 
 import * as z from "zod";
 
-export const createOrderOperation = {
+export const createOrderOperation = /* @__PURE__ */ (() => ({
   operationId: "createOrder",
   method: "post",
   path: "/orders",
@@ -29,6 +29,8 @@ export const createOrderOperation = {
       },
     },
   },
-} as const;
+} as const))();
 export type CreateOrderRequest = typeof createOrderOperation.request;
 export type CreateOrderResponses = typeof createOrderOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type CreateOrderInput = NonNullable<z.output<typeof createOrderOperation.request.body>>;

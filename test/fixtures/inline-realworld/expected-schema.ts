@@ -10,7 +10,7 @@ export const openApiMetadata = {
   openapi: "3.1.0",
 } as const;
 
-export const ErrorSchema = z.object({
+export const ErrorSchema = /* @__PURE__ */ (() => (z.object({
   message: z.string(),
-});
+})))();
 export type Error = z.infer<typeof ErrorSchema>;

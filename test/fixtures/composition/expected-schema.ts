@@ -29,26 +29,26 @@ export const openApiMetadata = {
   openapi: "3.1.0",
 } as const;
 
-export const ColorSchema = z.enum(["red", "green", "blue"]);
+export const ColorSchema = /* @__PURE__ */ (() => (z.enum(["red", "green", "blue"])))();
 export type Color = z.infer<typeof ColorSchema>;
 
-export const DictionarySchema = z.record(z.string(), z.int());
+export const DictionarySchema = /* @__PURE__ */ (() => (z.record(z.string(), z.int())))();
 export type Dictionary = z.infer<typeof DictionarySchema>;
 
-export const IdOrNameSchema = z.union([z.string(), z.int()]);
+export const IdOrNameSchema = /* @__PURE__ */ (() => (z.union([z.string(), z.int()])))();
 export type IdOrName = z.infer<typeof IdOrNameSchema>;
 
-export const MixedSchema = z.union([z.literal(1), z.literal("two"), z.literal(true)]);
+export const MixedSchema = /* @__PURE__ */ (() => (z.union([z.literal(1), z.literal("two"), z.literal(true)])))();
 export type Mixed = z.infer<typeof MixedSchema>;
 
-export const RoleSchema = z.literal("admin");
+export const RoleSchema = /* @__PURE__ */ (() => (z.literal("admin")))();
 export type Role = z.infer<typeof RoleSchema>;
 
-export const TagsSchema = z.array(z.string()).min(1).superRefine((items, ctx) => __sdksmithUniqueItems(items, ctx));
+export const TagsSchema = /* @__PURE__ */ (() => (z.array(z.string()).min(1).superRefine((items, ctx) => __sdksmithUniqueItems(items, ctx))))();
 export type Tags = z.infer<typeof TagsSchema>;
 
-export const TimestampedSchema = z.object({
+export const TimestampedSchema = /* @__PURE__ */ (() => (z.object({
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime().optional(),
-});
+})))();
 export type Timestamped = z.infer<typeof TimestampedSchema>;

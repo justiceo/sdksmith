@@ -4,10 +4,12 @@ import { diagnostic } from "./diagnostics.js";
 import {
   arrayExpression,
   asRecord,
+  describeExpression,
   escapePointer,
   literalObjectExpression,
   objectExpression,
   propertyKey,
+  pureExpression,
   sanitizeIdentifier,
   unescapePointer,
   uniqueName,
@@ -160,7 +162,7 @@ export function convertReusableComponents(
     const exportName = result.headerNames.get(name)!;
     result.lines.push(
       "",
-      `export const ${exportName} = ${convertHeader(headers[name], `${exportName}`, `#/components/headers/${escapePointer(name)}`, withNames)};`,
+      `export const ${exportName} = ${pureExpression(convertHeader(headers[name], `${exportName}`, `#/components/headers/${escapePointer(name)}`, withNames), shared.options)};`,
     );
   }
 
@@ -168,7 +170,7 @@ export function convertReusableComponents(
     const exportName = result.parameterNames.get(name)!;
     result.lines.push(
       "",
-      `export const ${exportName} = ${convertParameter(parameters[name], `#/components/parameters/${escapePointer(name)}`, withNames).schema};`,
+      `export const ${exportName} = ${pureExpression(convertParameter(parameters[name], `#/components/parameters/${escapePointer(name)}`, withNames).schema, shared.options)};`,
     );
   }
 
@@ -176,7 +178,7 @@ export function convertReusableComponents(
     const exportName = result.requestBodyNames.get(name)!;
     result.lines.push(
       "",
-      `export const ${exportName} = ${convertRequestBody(requestBodies[name], `#/components/requestBodies/${escapePointer(name)}`, withNames)};`,
+      `export const ${exportName} = ${pureExpression(convertRequestBody(requestBodies[name], `#/components/requestBodies/${escapePointer(name)}`, withNames), shared.options)};`,
     );
   }
 
@@ -184,7 +186,7 @@ export function convertReusableComponents(
     const exportName = result.responseNames.get(name)!;
     result.lines.push(
       "",
-      `export const ${exportName} = ${convertResponse(responses[name], `#/components/responses/${escapePointer(name)}`, withNames)};`,
+      `export const ${exportName} = ${pureExpression(convertResponse(responses[name], `#/components/responses/${escapePointer(name)}`, withNames), shared.options)};`,
     );
   }
 
@@ -193,7 +195,7 @@ export function convertReusableComponents(
     if (shared.options.includeSecurityValidators) {
       result.lines.push(
         "",
-        `export const ${exportName} = ${convertSecurityScheme(securitySchemes[name], `#/components/securitySchemes/${escapePointer(name)}`, withNames)};`,
+        `export const ${exportName} = ${pureExpression(convertSecurityScheme(securitySchemes[name], `#/components/securitySchemes/${escapePointer(name)}`, withNames), shared.options)};`,
       );
     }
   }
@@ -255,6 +257,7 @@ export function convertParameter(parameter: unknown, path: string, shared: Share
     }
   }
 
+  schema = describeExpression(schema, object.description, shared.options);
   const required = rawIn === "path" ? true : object.required === true;
   if (rawIn === "path" && object.required === false) {
     shared.diagnostics.push(
@@ -345,11 +348,6 @@ export function convertResponse(response: unknown, path: string, shared: SharedC
     );
   }
   const entries = contentEntries(object.content, path, "response", shared);
-  if (object.links !== undefined) {
-    shared.diagnostics.push(
-      diagnostic("unsupported.links", "Response links are not supported.", `${path}/links`, shared.options),
-    );
-  }
   const responseProperties: Record<string, string> = {};
   if (shared.options.includeDefaultValues || typeof object.description === "string") {
     responseProperties.description = JSON.stringify(typeof object.description === "string" ? object.description : "");
@@ -580,6 +578,16 @@ function contentEntries(
     } else {
       entries.push([mediaType, convertSchema(media.schema, schemaContext(shared, schemaPath))]);
     }
+    if (media?.itemSchema !== undefined) {
+      shared.diagnostics.push(
+        diagnostic(
+          "unsupported.itemSchema",
+          "Streamed (itemSchema) content is not supported.",
+          `${parentPath}/content/${escapePointer(mediaType)}/itemSchema`,
+          shared.options,
+        ),
+      );
+    }
     if (media?.encoding !== undefined) {
       shared.diagnostics.push(
         diagnostic(
@@ -604,11 +612,7 @@ function contentEntries(
   return entries;
 }
 
-// Parses a `#/components/<kind>/<name>` reference, reporting (and returning undefined
-// for) anything that isn't a same-document reference into the expected collection.
-// Callers still report their own "invalid.ref" diagnostic once they know whether the
-// name actually resolves to something, since that lookup differs (a raw component
-// object vs. an already-computed export name).
+// Reports refs outside `#/components/<kind>/`; callers report "invalid.ref" for names that don't resolve.
 function parseReusableRef(
   value: unknown,
   kind: "parameters" | "headers" | "requestBodies" | "responses",

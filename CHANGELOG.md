@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
+## 0.7.0
+
+Breaking:
+
+- Fix: the generated client reported any response whose body matched its schema as `success: true`, including documented 4xx and 5xx responses, and typed their body as the 2xx data. Now only a 2xx response whose body passes is a success. A documented error response is `{ success: false, data, error }`, with the parsed body in `error`, typed from the operation's non-2xx responses.
+- Generated constants are wrapped in `/* @__PURE__ */ (() => (...))()` so bundlers can drop unused schemas and operations (one client function from a 126-operation API went from 97 KB to 72 KB gzipped). `pureAnnotations: false` (`--no-pure`) restores plain constants. Regenerate committed output.
+- OpenAPI `description`s are emitted as `.describe(...)`, so they reach MCP tool schemas and `z.toJSONSchema` (on one 40-tool API, `tools/list` grew from 97 KB to 162 KB). `includeDescriptions: false` (`--no-descriptions`) leaves them out.
+
+Added:
+
+- Server: `createServer({ security, handlers, context, refine, formatError, onRequest, beforeHandler, onResponse })`. With verifiers per security scheme, every operation's `security` is enforced: alternatives in order, all schemes in one must accept, `skip()`/`accept(principal, scopes)`/`reject(status)` verdicts, a `403` for a missing scope and a `401` with a challenge when nothing authenticates. Authentication runs before validation. A scheme without a verifier, or (with `handlers`) an operation without a handler, is a compile error and makes `createServer` throw. Handlers get the flat input and `ctx.auth`, typed from the operation's own security, and `ctx.app`. `getRoute` is split into `findRoute` and `parseRoute`.
+- Server: `validateResponses: "report"` (with `onResponseIssues`) serves mismatching replies; replies that pass are served as parsed. Form (`application/x-www-form-urlencoded`) bodies are parsed, verifiers and handlers get `rawBody`, and `handle()` accepts `rawBody` beside a pre-parsed body. Operations with several request media types now pick the body schema by content type, where they used to fail.
+- Client: `credentials`, `onRequest` and `onResponse` hooks that receive the operation, and `throwOnError`, which returns the data and throws a `ClientError`.
+- Client: `clientValidation: "none"` (`--client-validation none`) emits a client that imports the operations module for types only and validates nothing (1.7 KB gzipped for one function).
+- `includeMcpOauth` (`--include-mcp-oauth`) emits `api/mcp-oauth.ts`, an OAuth 2.1 authorization server for MCP clients (PKCE S256, single-use hashed codes, stateless dynamic registration, a built-in list of claude.ai, ChatGPT, Gemini and Antigravity clients). It issues whatever token the app's `issueToken` returns.
+- `XInput` per operation: path parameters, query and body merged, with colliding parameter names prefixed (`path_id`, `query_id`).
+- `includeTags`, `excludeTags`, `operationIds` and `onlyMcp` (`--include-tag`, `--exclude-tag`, `--operation`, `--only-mcp`) generate part of an API and drop the components nothing kept reaches.
+- OpenAPI 3.2 documents are accepted, with the 3.1 dialect; the `query` method, `additionalOperations` and `itemSchema` are skipped with a warning.
+
+Fixed:
+
+- OpenAPI 3.1 keywords beside `$ref` apply: `description`, `default`, constraints (as `.check(...)`) and `properties`/`required` (merged with the target). In 3.0 they stay ignored with a warning, and a 3.0 `default` beside `$ref` no longer makes the property silently required.
+- `strictObjects` no longer makes an object with an explicit `additionalProperties: true` strict.
+- Response `links` no longer warn.
+
 ## 0.6.0
 
 - The generated MCP server also serves clients of the 2025 revisions (`2025-11-25`, `2025-06-18`, `2025-03-26`), such as ChatGPT and the Antigravity app, which open with `initialize`. It answers `initialize` with the requested version (or `2025-11-25`), keeps no sessions, and serves `ping`, `tools/list` and `tools/call`. Their requests skip the `Mcp-Method` and `Mcp-Name` header checks, which those revisions don't send; an `MCP-Protocol-Version` header they send must name a known version. Previously these clients got `-32022`.

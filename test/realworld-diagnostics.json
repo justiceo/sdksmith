@@ -70,8 +70,7 @@
   },
   "spotify": {
     "warning:ambiguous.recordValue": 5,
-    "warning:unsupported.discriminator": 6,
-    "warning:unsupported.refSibling": 3
+    "warning:unsupported.discriminator": 6
   },
   "stripe": {
     "warning:ambiguous.recordValue": 55,
@@ -86,7 +85,7 @@
     "warning:unsupported.format": 187,
     "warning:unsupported.mcpRequestBody": 62,
     "warning:unsupported.mediaType": 62,
-    "warning:unsupported.refSibling": 116
+    "warning:unsupported.refSibling": 69
   },
   "twitter": {
     "warning:ambiguous.recordValue": 2,

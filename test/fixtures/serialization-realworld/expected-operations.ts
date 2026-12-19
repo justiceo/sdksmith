@@ -2,7 +2,7 @@
 
 import * as z from "zod";
 
-export const searchOperation = {
+export const searchOperation = /* @__PURE__ */ (() => ({
   operationId: "search",
   method: "get",
   path: "/search/{ids}",
@@ -48,6 +48,8 @@ export const searchOperation = {
       },
     },
   },
-} as const;
+} as const))();
 export type SearchRequest = typeof searchOperation.request;
 export type SearchResponses = typeof searchOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type SearchInput = z.output<typeof searchOperation.request.params> & z.output<typeof searchOperation.request.query>;

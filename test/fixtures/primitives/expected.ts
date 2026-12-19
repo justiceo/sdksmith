@@ -10,88 +10,88 @@ export const openApiMetadata = {
   openapi: "3.0.3",
 } as const;
 
-export const ActiveSchema = z.boolean();
+export const ActiveSchema = /* @__PURE__ */ (() => (z.boolean()))();
 export type Active = z.infer<typeof ActiveSchema>;
 
-export const AgeSchema = z.int().gte(0);
+export const AgeSchema = /* @__PURE__ */ (() => (z.int().gte(0)))();
 export type Age = z.infer<typeof AgeSchema>;
 
-export const AnythingSchema = z.null();
+export const AnythingSchema = /* @__PURE__ */ (() => (z.null()))();
 export type Anything = z.infer<typeof AnythingSchema>;
 
-export const BinarySchema = z.string();
+export const BinarySchema = /* @__PURE__ */ (() => (z.string()))();
 export type Binary = z.infer<typeof BinarySchema>;
 
-export const ByteSchema = z.base64();
+export const ByteSchema = /* @__PURE__ */ (() => (z.base64()))();
 export type Byte = z.infer<typeof ByteSchema>;
 
-export const DoubleSchema = z.float64();
+export const DoubleSchema = /* @__PURE__ */ (() => (z.float64()))();
 export type Double = z.infer<typeof DoubleSchema>;
 
-export const DurationSchema = z.iso.duration();
+export const DurationSchema = /* @__PURE__ */ (() => (z.iso.duration()))();
 export type Duration = z.infer<typeof DurationSchema>;
 
-export const EmailSchema = z.email().max(255);
+export const EmailSchema = /* @__PURE__ */ (() => (z.email().max(255)))();
 export type Email = z.infer<typeof EmailSchema>;
 
-export const FloatSchema = z.float32();
+export const FloatSchema = /* @__PURE__ */ (() => (z.float32()))();
 export type Float = z.infer<typeof FloatSchema>;
 
-export const HostnameSchema = z.hostname();
+export const HostnameSchema = /* @__PURE__ */ (() => (z.hostname()))();
 export type Hostname = z.infer<typeof HostnameSchema>;
 
-export const IdnEmailSchema = z.stringFormat("idn-email", /^[^\s@]+@[^\s@]+\.[^\s@]+$/u);
+export const IdnEmailSchema = /* @__PURE__ */ (() => (z.stringFormat("idn-email", /^[^\s@]+@[^\s@]+\.[^\s@]+$/u)))();
 export type IdnEmail = z.infer<typeof IdnEmailSchema>;
 
-export const IdnHostnameSchema = z.stringFormat("idn-hostname", /^[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?)*$/u);
+export const IdnHostnameSchema = /* @__PURE__ */ (() => (z.stringFormat("idn-hostname", /^[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{N}-]{0,61}[\p{L}\p{N}])?)*$/u)))();
 export type IdnHostname = z.infer<typeof IdnHostnameSchema>;
 
-export const Int32Schema = z.int32();
+export const Int32Schema = /* @__PURE__ */ (() => (z.int32()))();
 export type Int32 = z.infer<typeof Int32Schema>;
 
-export const Int64Schema = z.int();
+export const Int64Schema = /* @__PURE__ */ (() => (z.int()))();
 export type Int64 = z.infer<typeof Int64Schema>;
 
-export const Ipv4Schema = z.ipv4();
+export const Ipv4Schema = /* @__PURE__ */ (() => (z.ipv4()))();
 export type Ipv4 = z.infer<typeof Ipv4Schema>;
 
-export const Ipv6Schema = z.ipv6();
+export const Ipv6Schema = /* @__PURE__ */ (() => (z.ipv6()))();
 export type Ipv6 = z.infer<typeof Ipv6Schema>;
 
-export const IriSchema = z.stringFormat("iri", /^[A-Za-z][A-Za-z0-9+.-]*:\S*$/u);
+export const IriSchema = /* @__PURE__ */ (() => (z.stringFormat("iri", /^[A-Za-z][A-Za-z0-9+.-]*:\S*$/u)))();
 export type Iri = z.infer<typeof IriSchema>;
 
-export const IriReferenceSchema = z.stringFormat("iri-reference", /^\S*$/u);
+export const IriReferenceSchema = /* @__PURE__ */ (() => (z.stringFormat("iri-reference", /^\S*$/u)))();
 export type IriReference = z.infer<typeof IriReferenceSchema>;
 
-export const JsonPointerSchema = z.stringFormat("json-pointer", /^(?:\/(?:[^~/]|~0|~1)*)*$/);
+export const JsonPointerSchema = /* @__PURE__ */ (() => (z.stringFormat("json-pointer", /^(?:\/(?:[^~/]|~0|~1)*)*$/)))();
 export type JsonPointer = z.infer<typeof JsonPointerSchema>;
 
-export const PasswordSchema = z.string();
+export const PasswordSchema = /* @__PURE__ */ (() => (z.string()))();
 export type Password = z.infer<typeof PasswordSchema>;
 
-export const RatingSchema = z.number().gt(0).lte(5);
+export const RatingSchema = /* @__PURE__ */ (() => (z.number().gt(0).lte(5)))();
 export type Rating = z.infer<typeof RatingSchema>;
 
-export const RegexSchema = z.string().refine((value) => { try { new RegExp(value); return true; } catch { return false; } }, "Invalid regular expression");
+export const RegexSchema = /* @__PURE__ */ (() => (z.string().refine((value) => { try { new RegExp(value); return true; } catch { return false; } }, "Invalid regular expression")))();
 export type Regex = z.infer<typeof RegexSchema>;
 
-export const RelativeJsonPointerSchema = z.stringFormat("relative-json-pointer", /^(?:0|[1-9][0-9]*)(?:#|(?:\/(?:[^~/]|~0|~1)*)*)$/);
+export const RelativeJsonPointerSchema = /* @__PURE__ */ (() => (z.stringFormat("relative-json-pointer", /^(?:0|[1-9][0-9]*)(?:#|(?:\/(?:[^~/]|~0|~1)*)*)$/)))();
 export type RelativeJsonPointer = z.infer<typeof RelativeJsonPointerSchema>;
 
-export const SlugSchema = z.string().min(3).regex(new RegExp("^[a-z0-9-]+$"));
+export const SlugSchema = /* @__PURE__ */ (() => (z.string().min(3).regex(new RegExp("^[a-z0-9-]+$"))))();
 export type Slug = z.infer<typeof SlugSchema>;
 
-export const TimeSchema = z.iso.time();
+export const TimeSchema = /* @__PURE__ */ (() => (z.iso.time()))();
 export type Time = z.infer<typeof TimeSchema>;
 
-export const UnknownFormatSchema = z.string();
+export const UnknownFormatSchema = /* @__PURE__ */ (() => (z.string()))();
 export type UnknownFormat = z.infer<typeof UnknownFormatSchema>;
 
-export const UriReferenceSchema = z.stringFormat("uri-reference", /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s]*$|^[^\s:]*$|^\/[^\s]*$|^[^\s]*\?[^\s]*$|^[^\s]*#[^\s]*$/);
+export const UriReferenceSchema = /* @__PURE__ */ (() => (z.stringFormat("uri-reference", /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s]*$|^[^\s:]*$|^\/[^\s]*$|^[^\s]*\?[^\s]*$|^[^\s]*#[^\s]*$/)))();
 export type UriReference = z.infer<typeof UriReferenceSchema>;
 
-export const UriTemplateSchema = z.stringFormat("uri-template", /^(?:[^{}]|\{[^{}]*\})*$/);
+export const UriTemplateSchema = /* @__PURE__ */ (() => (z.stringFormat("uri-template", /^(?:[^{}]|\{[^{}]*\})*$/)))();
 export type UriTemplate = z.infer<typeof UriTemplateSchema>;
 
 export const routes = [] as const;
@@ -118,15 +118,28 @@ export type RouteRequest = {
 };
 type RouteMatcherNode = { operation?: RouteOperation; literals: Record<string, RouteMatcherNode>; param?: { name: string; node: RouteMatcherNode } };
 type RouteMatcher = { exact: Record<string, RouteOperation>; dynamic: Record<string, Record<number, RouteMatcherNode>> };
-type RouteCandidate = { operation: RouteOperation; params: Record<string, unknown>; decodeFailed: boolean };
+export type RouteCandidate = { operation: RouteOperation; params: Record<string, unknown>; decodeFailed: boolean };
+export type RouteParseOptions = { readBody?: boolean; body?: z.ZodType };
 
 const routeMatcher = buildRouteMatcher(routes);
 
-export async function getRoute(request: RouteRequest, options: { readBody?: boolean } = {}): Promise<RouteMatchResult> {
-  const method = request.method.toLowerCase();
-  const pathname = routeRequestPathname(request);
-  const candidate = matchRoute(method, pathname);
-  if (!candidate) return { success: false, error: { code: "notFound", message: `No route matched ${method.toUpperCase()} ${pathname}.` } };
+/** Matches and validates in one step. */
+export async function getRoute(request: RouteRequest, options: RouteParseOptions = {}): Promise<RouteMatchResult> {
+  const candidate = findRoute(request);
+  if (!candidate) {
+    const method = request.method.toUpperCase();
+    return { success: false, error: { code: "notFound", message: `No route matched ${method} ${routeRequestPathname(request)}.` } };
+  }
+  return parseRoute(request, candidate, options);
+}
+
+/** Matches method and path only; nothing is validated, so a caller can authenticate first. */
+export function findRoute(request: RouteRequest): RouteCandidate | undefined {
+  return matchRoute(request.method.toLowerCase(), routeRequestPathname(request));
+}
+
+/** Validates a matched request's parts. `body` replaces the operation's body schema (a refined one, say). */
+export async function parseRoute(request: RouteRequest, candidate: RouteCandidate, options: RouteParseOptions = {}): Promise<RouteMatchResult> {
   const operation = candidate.operation;
   if (candidate.decodeFailed) {
     return {
@@ -137,7 +150,7 @@ export async function getRoute(request: RouteRequest, options: { readBody?: bool
   const query = routeQueryValues(request);
   const headers = routeHeaderValues(request.headers);
   const cookies = routeCookieValues(request, headers);
-  const requestSchemas = operation.request as Partial<Record<"params" | "query" | "headers" | "cookies" | "body", z.ZodType>>;
+  const requestSchemas = operation.request as Partial<Record<"params" | "query" | "headers" | "cookies", z.ZodType>> & { body?: unknown };
   const parsedParams = validateRouteInput(operation, "params", requestSchemas.params, candidate.params);
   if (!parsedParams.success) return parsedParams;
   const parsedQuery = validateRouteInput(operation, "query", requestSchemas.query, query);
@@ -148,7 +161,11 @@ export async function getRoute(request: RouteRequest, options: { readBody?: bool
   if (!parsedCookies.success) return parsedCookies;
   const bodyResult = await routeBodyValue(request, operation, options.readBody !== false);
   if (!bodyResult.success) return bodyResult;
-  const parsedBody = validateRouteInput(operation, "body", requestSchemas.body, bodyResult.value);
+  const bodySchema = routeBodySchema(options.body ?? requestSchemas.body, headers, bodyResult.value);
+  if (bodySchema === false) {
+    return { success: false, error: { code: "body", message: `Content type ${String(headers["content-type"] ?? "(none)")} is not accepted.`, operation, cause: undefined } };
+  }
+  const parsedBody = validateRouteInput(operation, "body", bodySchema, bodyResult.value);
   if (!parsedBody.success) return parsedBody;
   return {
     success: true,
@@ -159,6 +176,18 @@ export async function getRoute(request: RouteRequest, options: { readBody?: bool
     cookies: parsedCookies.value,
     body: parsedBody.value,
   };
+}
+
+// An operation with several request media types has a map of body schemas; the request's content type picks one.
+// false: the content type is not one of them.
+function routeBodySchema(schema: unknown, headers: Record<string, unknown>, body: unknown): z.ZodType | undefined | false {
+  if (schema === undefined || schema instanceof z.ZodType) return schema;
+  const schemas = schema as Record<string, z.ZodType>;
+  const contentType = String(headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+  const key = Object.keys(schemas).find((mediaType) => mediaType.toLowerCase() === contentType);
+  if (key !== undefined) return schemas[key];
+  if (body === undefined && contentType === "") return Object.values(schemas)[0];
+  return false;
 }
 
 function buildRouteMatcher(items: readonly RouteOperation[]): RouteMatcher {

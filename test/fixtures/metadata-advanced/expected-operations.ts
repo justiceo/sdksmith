@@ -2,7 +2,7 @@
 
 import * as z from "zod";
 
-export const getMetaOperation = {
+export const getMetaOperation = /* @__PURE__ */ (() => ({
   operationId: "getMeta",
   method: "get",
   path: "/meta",
@@ -23,6 +23,8 @@ export const getMetaOperation = {
   externalDocs: {
     url: "https://example.test/operations/get-meta",
   },
-} as const;
+} as const))();
 export type GetMetaRequest = typeof getMetaOperation.request;
 export type GetMetaResponses = typeof getMetaOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type GetMetaInput = Record<string, never>;

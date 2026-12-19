@@ -1,6 +1,6 @@
 # sdksmith
 
-Convert OpenAPI 3.0.x and 3.1.x documents into Zod 4 validators, inferred TypeScript types, operation metadata, route maps, an optional typed client SDK, an optional typed server stub, an optional MCP server (with a Cloudflare Workers entry point), reusable component validators, security credential validators, and document metadata.
+Convert OpenAPI 3.0.x, 3.1.x and 3.2.x documents into Zod 4 validators, inferred TypeScript types, operation metadata, route maps, an optional typed client SDK, an optional typed server that enforces the document's `security`, an optional MCP server (with a Cloudflare Workers entry point and an OAuth authorization server for MCP clients), reusable component validators, security credential validators, and document metadata.
 
 The package exposes a pure library API and a thin CLI. The library returns generated files in memory; the CLI owns reading OpenAPI files and writing generated TypeScript.
 
@@ -49,6 +49,14 @@ Useful flags:
 --include-server            Emit a typed server stub with handler registration and test helpers (api/server.ts).
 --include-mcp               Emit an MCP server exposing each operation as a tool (api/mcp.ts; implies the client).
 --include-mcp-worker        Also emit a Cloudflare Workers entry point for the MCP server (api/mcp-worker.ts).
+--include-mcp-oauth         Emit an OAuth authorization server for MCP clients (api/mcp-oauth.ts).
+--client-validation <mode>  full (default) or none: a client that validates nothing and imports no schemas.
+--no-descriptions           Leave OpenAPI descriptions out of the Zod schemas (and MCP tool schemas).
+--no-pure                   Don't mark generated constants @__PURE__ for tree-shaking.
+--include-tag <tag>         Keep only operations with this tag. Repeatable.
+--exclude-tag <tag>         Drop operations with this tag. Repeatable.
+--operation <operationId>   Keep only this operation. Repeatable.
+--only-mcp                  Keep only operations that get an MCP tool (x-mcp).
 --single-file               Emit schemas.ts instead of api/schema.ts, api/operations.ts, and api/router.ts.
 --strict-objects            Generate strict object schemas where possible.
 --media-type <value>        Include an additional request/response media type. Repeatable.
@@ -107,6 +115,8 @@ export const UserSchema = z.object({
 export type User = z.infer<typeof UserSchema>;
 ```
 
+Every generated constant is wrapped as `/* @__PURE__ */ (() => (...))()` so bundlers drop the schemas and operations a program never reads; importing one client function pulls in only its own schemas. Pass `pureAnnotations: false` (or `--no-pure`) for plain `export const X = z.object(...)` output. OpenAPI `description`s become `.describe(...)` calls, so they reach `z.toJSONSchema` and MCP tool schemas; `includeDescriptions: false` (or `--no-descriptions`) leaves them out for smaller browser bundles.
+
 `api/operations.ts`:
 
 ```ts
@@ -136,6 +146,10 @@ export const routes = [getUserOperation] as const;
 // getRoute() and route-matching helpers follow.
 ```
 
+Each operation also gets `XRequest` and `XResponses` (the types of its Zod schemas) and `XInput`: its path parameters, query and JSON body merged into one object, as parsed values. Body fields keep their names, and a parameter whose name another location also uses (or `body`, when the body isn't an object and so stays under `body`) gets its location as a prefix, `path_id` or `query_id`, as MCP tool arguments do.
+
+To generate only part of an API, pass `includeTags`, `excludeTags`, `operationIds` or `onlyMcp: true` (operations that get an MCP tool) (or `--include-tag`, `--exclude-tag`, `--operation`, `--only-mcp`). Components that no kept operation reaches are dropped too.
+
 Pass `includeClient: true` (or `--include-client` on the CLI) to additionally emit `api/client.ts`, a typed fetch-based client SDK built from the same operation metadata:
 
 ```ts
@@ -143,11 +157,11 @@ import * as z from "zod";
 import { getUserOperation } from "./operations.js";
 // ClientConfig, ClientResult, clientRequest, etc. follow.
 
-export async function getUser(config: ClientConfig, input?: ClientOperationInput<typeof getUserOperation.request>, options?: ClientOptions) {
-  return clientRequest(config, getUserOperation, input, options);
+export async function getUser<const C extends ClientConfig>(config: C, input?: ClientOperationInput<typeof getUserOperation.request>, options?: ClientOptions) {
+  return clientCall(config, getUserOperation, input, options); // a ClientResult, or the data with throwOnError
 }
 
-export function createClient(config: ClientConfig) {
+export function createClient<const C extends ClientConfig>(config: C) {
   return { getUser: (input?, options?) => getUser(config, input, options) };
 }
 ```
@@ -160,7 +174,32 @@ const result = await client.getUser({ params: { id: "..." } });
 if (result.success) console.log(result.data);
 ```
 
-Each generated function returns a `ClientResult<T>` (`{ success: true, status, response, data }` or `{ success: false, status, response, data, issues? }`) instead of throwing — the response body is parsed and validated against the Zod schema for the matched status (exact status, then `NXX` range, then `default`). Only `application/json` request/response bodies are specially handled in this first version; other media types still compile but aren't serialized/parsed automatically. `includeClient` defaults to `false` since this is a newer, less battle-tested surface than the rest of the generated output.
+Each generated function returns a `ClientResult<T, E>` instead of throwing. The response body is parsed and validated against the Zod schema for the matched status (exact status, then `NXX` range, then `default`). Only a 2xx response whose body passes is a success, `{ success: true, status, response, data }`. Anything else is `{ success: false, status, response, data, error?, issues? }`: `data` is the raw body, `error` the parsed body of a documented error response (typed from the operation's non-2xx responses), and `issues` the Zod issues when a body breaks its schema. Only `application/json` request/response bodies are specially handled; other media types still compile but aren't serialized/parsed automatically.
+
+The client config also takes:
+
+```ts
+const api = createClient({
+  baseUrl,
+  credentials: "include", // sent on every request
+  throwOnError: true, // calls return the data, and throw a ClientError otherwise
+  onRequest: async ({ operation, headers }) => {
+    // Runs before every request, with the operation's operationId and security.
+    if (operation.security?.some((requirement) => "recaptchaToken" in requirement)) {
+      headers.set("x-recaptcha-token", await recaptcha(operation.operationId));
+    }
+  },
+  onResponse: ({ response }) => {
+    if (response.status === 401) signOut();
+  },
+});
+
+const site = await api.hostingGet({ params: { serviceId } }); // typed as the 200 body
+```
+
+A `ClientError` carries `status`, `operationId`, `response`, `data`, `error` and `issues`. The return type follows `throwOnError` only when it is the literal `true` (or `false`) in the config; a `boolean` gives a union.
+
+Pass `clientValidation: "none"` (or `--client-validation none`) for browser bundles: the client then imports the operations module for its types only, keeps a schema-free copy of each operation (method, path, security, statuses), and validates nothing. Responses are typed by their schemas' input shape, since no transform runs, and a field the server adds later can't break a deployed page. On a 126-operation API, importing one function cost 1.7 KB gzipped this way, against 72 KB with validation, most of that Zod itself and a custom format's dependency.
 
 Pass `includeServer: true` (or `--include-server` on the CLI) to also emit `api/server.ts`, a typed server stub that dispatches requests through `getRoute` to the handlers you register. Every operation becomes a route you implement with one call; anything you haven't implemented answers `501 Not Implemented`:
 
@@ -193,7 +232,63 @@ app.use(async (req, res) => {
 });
 ```
 
-Handler inputs, return values, and `reply()`/raw reply statuses are all inferred from the operation, so returning a body that doesn't match the response schema is a type error. Requests that match no route answer `404`, and requests that fail validation (or have an unparseable body) answer `400` with the Zod issues. A thrown handler error becomes a `500`, or whatever `onError(error, operation)` returns. `createServer({ validateResponses: true })` also checks each reply against its response schema at runtime and turns mismatches into `500`s, which is useful in development and tests.
+### A server that enforces the spec
+
+Pass `handlers` and `security` to `createServer` and the document's `security` is enforced for every operation, with no router table to keep in step:
+
+```ts
+import { accept, createServer, reject, skip, type ServerHandlers, type ServerSecurity } from "./api/server.js";
+
+type App = { db: Database };
+
+// One verifier per security scheme the API uses; a missing one is a compile error, and createServer throws.
+const security = {
+  bearerAuth: async ({ credential, app }) => {
+    if (!credential) return skip(); // absent: try the operation's next alternative
+    const token = await app.db.tokens.find(credential);
+    return token ? accept({ userId: token.userId }, token.scopes) : reject(401); // a bad token never falls back
+  },
+  sessionCookie: async ({ credential, app }) => {
+    const session = credential ? await app.db.sessions.find(credential) : undefined;
+    return session ? accept({ userId: session.userId }) : credential ? reject(401) : skip();
+  },
+} satisfies ServerSecurity<App>;
+
+// One handler per operation (a missing one is a compile error), getting the flat input (XInput).
+const handlers: ServerHandlers<App, typeof security> = {
+  getUser: async ({ userId }, { auth, app, reply }) => {
+    // auth is typed from getUser's own security: { bearerAuth: { userId } } | { sessionCookie: { userId } }
+    const user = await app.db.users.find(userId);
+    return user ?? reply(404, { message: "Not found" });
+  },
+  // ...
+};
+
+const server = createServer({
+  context: (request) => ({ db }), // per request; handlers and verifiers get it as `app`
+  security,
+  handlers,
+  refine: { createOrder: (schema) => schema.superRefine(checkTotals) }, // rules the spec can't state
+  formatError: (error) => ({ message: error.message, code: error.code }), // the server's own 4xx/5xx bodies
+  validateResponses: "report", // or "error" (true): check replies; serve passing ones as parsed
+  onResponseIssues: (issues, { operation }) => log.warn("contract_violation", operation?.operationId, issues),
+});
+```
+
+The rules:
+
+- An operation's requirements are alternatives, tried in order; the schemes inside one must all accept, checked in the order written. `security: []` is public, and an empty `{}` alternative makes authentication optional.
+- A verifier gets the credential already extracted (the bearer token, the basic credentials, or the API key from its header, query or cookie), the scheme, the requirement's scopes, the operation, the path parameters as matched, the raw request (`rawHeaders`, `rawBody`, for signature checks) and `app`. It returns `skip()`, `accept(principal, grantedScopes)` or `reject(status, body?)`.
+- `skip()` moves to the next alternative; when every alternative skips, the answer is `401` with a `WWW-Authenticate` challenge for the operation's HTTP schemes. `reject` answers at once. `accept` is followed by a scope check: a required scope missing from the granted ones is a `403`.
+- Authentication runs before validation, so an anonymous caller gets a `401` and not validation details.
+- Requests go through `onRequest` (before matching; return a result to answer, for CORS preflight or maintenance), then matching, authentication, parsing (with `refine`), `beforeHandler(input, ctx)` (for input-dependent rate limits), the handler, the response check, and `onResponse(result, ctx)` (logging, extra headers), which sees every response, errors included.
+- JSON and `application/x-www-form-urlencoded` bodies are parsed (add the form media type to `mediaTypes`). `handle()` takes a `rawBody` beside a pre-parsed body, for frameworks that parse first.
+
+Without `security` or `handlers`, nothing is enforced, as before; `route.<operation>()` registration keeps working and can be mixed with `security`.
+
+### Handler types and test helpers
+
+Handler inputs, return values, and `reply()`/raw reply statuses are all inferred from the operation, so returning a body that doesn't match the response schema is a type error. Requests that match no route answer `404`, and requests that fail validation (or have an unparseable body) answer `400` with the Zod issues. A thrown handler error becomes a `500`, or whatever `onError(error, operation)` returns. `createServer({ validateResponses: true })` also checks each reply against its response schema at runtime and turns mismatches into `500`s, which is useful in development and tests; a reply that passes is served as parsed, so undeclared fields are dropped.
 
 For tests, the stub ships with example data and helpers:
 
@@ -288,6 +383,49 @@ claude mcp add --transport http my-api https://my-api-mcp.<account>.workers.dev/
 
 With `MCP_AUTHORIZATION_SERVER` set, the worker is an OAuth protected resource (RFC 9728) for an authorization server you run: it serves `/.well-known/oauth-protected-resource` (and `…/mcp`) naming that issuer, answers a request without a bearer token with `401` and `WWW-Authenticate: Bearer resource_metadata="…"`, and forwards the caller's token. When the API answers `401` to a tool call, the worker answers `401` with `error="invalid_token"` instead of a tool error, so the client signs in again. The authorization server must issue tokens the API accepts; the worker validates none itself. It forwards only the caller's own token, so it answers `500` if `API_TOKEN` or `MCP_AUTH_TOKEN` is also set.
 
+### An authorization server for MCP clients
+
+ChatGPT apps, claude.ai connectors and the Gemini and Antigravity apps sign in with OAuth. Pass `includeMcpOauth: true` (or `--include-mcp-oauth`) to emit `api/mcp-oauth.ts`, an OAuth 2.1 authorization server (authorization code with PKCE, public clients) to run on the API's own host. The access token it issues is whatever your `issueToken` returns, typically an ordinary API token, so the API's existing token checks, scopes and revocation keep applying, and the MCP worker stays a protocol adapter that holds no secrets. It has no dependencies and runs on Workers, Node 20+, Bun and Deno.
+
+```ts
+import { createMcpOAuth, mcpClients } from "./api/mcp-oauth.js";
+
+const oauth = createMcpOAuth({
+  issuer: "https://api.example.com", // the worker's MCP_AUTHORIZATION_SERVER
+  resource: "https://mcp.example.com/mcp",
+  consentUrl: "https://app.example.com/connect", // your page: signs the user in, shows the app, calls authorize()
+  scopes: ["orders.read", "orders.write"], // default: every scope the document names
+  clients: mcpClients, // the built-in list; extend or narrow it
+  codes: {
+    put: (code) => db.oauthCodes.put(code), // stores codeId, subject, a SHA-256 hash of the code, client, scopes...
+    take: ({ subject, codeId, hash }) => db.oauthCodes.takeIfHashMatches(subject, codeId, hash), // atomic: a code works once
+  },
+  issueToken: ({ subject, client, scopes }) => createApiToken(subject, { label: client.name, scopes }),
+});
+
+// Metadata (/.well-known/oauth-authorization-server), token and dynamic registration endpoints:
+const response = await oauth.fetch(request); // undefined for any other request
+
+// On the consent page's backend, for a signed-in user (protect this call from CSRF):
+const client = oauth.describeClient({ clientId, redirectUri, state }); // { name, redirectHost, deniedUrl }, or why not
+const approved = await oauth.authorize(user.id, { clientId, redirectUri, codeChallenge, state, scopes, resource });
+if (approved.ok) redirect(approved.value.redirectUrl);
+```
+
+What it checks: PKCE with S256 only; codes are random, stored only as a hash, expire after 10 minutes (`codeLifetimeMs`) and are spent on first use, so a wrong verifier can't be retried; the token request must match the code's client, redirect URI and resource; redirect URIs must be on the client list or loopback; client names come from the list, never from the client (a registered loopback app is shown as "<name> on this computer"); client metadata URLs are matched, never fetched, so there is no SSRF risk and no cache; granted scopes must be a subset of `scopes`; token responses send `Cache-Control: no-store`. Dynamic registration is stateless (the client ID encodes the name and redirect URIs); pass `registerPath: false` to turn it off. Refresh tokens, confidential clients and OpenID Connect are not supported.
+
+The built-in `mcpClients` list:
+
+| Client | How it identifies itself |
+| --- | --- |
+| Claude (claude.ai) | Metadata URL `https://claude.ai/oauth/mcp-oauth-client-metadata`; redirect `https://claude.ai/api/mcp/auth_callback` |
+| ChatGPT | Metadata URL `https://chatgpt.com/oauth/…client.json`; redirect `https://chatgpt.com/connector_platform_oauth_redirect` or `…/connector/oauth/<id>` |
+| Gemini | Registers dynamically (as "Google") with `https://oauth-redirect…googleusercontent.com/…/user_bound_custom-mcp-<id>` redirects |
+| Antigravity | Metadata URL `https://antigravity.google/oauth/client-metadata.json` |
+| Desktop tools (Claude Code, MCP Inspector) | Register dynamically with a loopback redirect |
+
+A minimal consent page reads `client_id`, `redirect_uri`, `state`, `code_challenge`, `code_challenge_method`, `scope` and `resource` from its query string, shows `describeClient(...).value.name` and the requested scopes, and on Allow posts them to an endpoint of yours that calls `authorize(userId, ...)` and redirects the browser to `redirectUrl`; on Cancel it redirects to `deniedUrl`.
+
 Pass `outputMode: "singleFile"` (or `--single-file` on the CLI) to combine these into one `schemas.ts` file instead.
 
 Exact output depends on the OpenAPI document and selected options. Component names, reusable components, paths, and operations are sorted for deterministic generation.
@@ -309,6 +447,12 @@ Exact output depends on the OpenAPI document and selected options. Component nam
 | `includeServer` | `false` (requires `includeRouteMap`) |
 | `includeMcp` | `false` (implies `includeClient`) |
 | `includeMcpWorker` | `false` (implies `includeMcp`) |
+| `includeMcpOauth` | `false` |
+| `clientValidation` | `"full"`; `"none"` emits a client without runtime schemas |
+| `includeDescriptions` | `true` |
+| `pureAnnotations` | `true` |
+| `includeTags`, `excludeTags`, `operationIds` | `[]` |
+| `onlyMcp` | `false` |
 | `includeOperationTypes` | `true` |
 | `includeSecurityValidators` | `true` |
 | `includeDocumentMetadata` | `true` |
@@ -370,6 +514,23 @@ domainName:
 z.string().transform((value, ctx) => domainNameFormat(value, ctx, { "rejectSubdomains": true }))
 ```
 
+## Vendor extensions
+
+| Extension | Where | Effect |
+| --- | --- | --- |
+| `x-mcp` | root, path item, operation | Chooses which operations become MCP tools and overrides their name, title, description and hints. See above. |
+| `x-trim` | string schema | Trims the string before other checks (`.trim()`). |
+| `x-format-options` | string schema with a custom format | A JSON-safe object passed to the format's function. See [Custom string formats](#custom-string-formats). |
+| `x-error-message` | string or array schema | Custom Zod error messages. A string applies to `minLength`, `minItems` and `format` (the common "required" case); an object keyed by keyword (`minLength`, `maxLength`, `pattern`, `format`, `minItems`, `maxItems`) sets each one. |
+
+```yaml
+name:
+  type: string
+  minLength: 1
+  maxLength: 60
+  x-error-message: { minLength: Enter a name., maxLength: Keep it under 60 characters. }
+```
+
 ## Support Matrix
 
 Support levels:
@@ -385,20 +546,22 @@ OpenAPI document surfaces:
 
 | Surface | Support | Notes |
 | --- | --- | --- |
-| OpenAPI 3.0.x and 3.1.x documents | exact | `openapi` must start with `3.0.` or `3.1.`. |
+| OpenAPI 3.0.x, 3.1.x and 3.2.x documents | exact | `openapi` must start with `3.0.`, `3.1.` or `3.2.`. 3.2 uses the 3.1 schema dialect; its `query` method, `additionalOperations` and streamed `itemSchema` content are skipped with a warning. |
 | `components.schemas` | exact/helper-backed | Generates named Zod schema exports and inferred types. |
 | Local schema `$ref` | exact | Local component refs are resolved to generated symbols. |
+| Keywords beside `$ref` | exact (3.1)/ignored (3.0) | In 3.1, `description` and `default` apply, constraints (`maxLength`, `minimum`, `pattern`...) become `.check(...)`, and `properties`/`required` merge with the target; annotations are ignored. On a lazy (recursive) or transformed target, a `.check()` constraint validates but is missing from `z.toJSONSchema`. In 3.0 they are ignored, as the spec says, with an `unsupported.refSibling` warning. |
 | External `$ref` | unsupported | No filesystem or network reference loading. |
 | `paths` and operations | exact | Generates operation exports and optional aggregate `routes`. |
 | Path/query/header/cookie parameters | exact | Validators expect already-parsed values. |
 | Non-default parameter serialization | metadata-only/unsupported | Metadata may be preserved; raw wire parsing is not generated. |
 | Request bodies and responses | exact | Selected media types default to `application/json`. |
 | Reusable parameters, request bodies, responses, and headers | exact | Generates reusable validators where representable. |
-| Security schemes | exact/metadata-only | Credential shape validators are generated; authorization is not implemented. |
+| Security schemes | exact/metadata-only | Credential shape validators are generated; the server enforces requirements through your verifiers (see above). |
 | `info`, `servers`, `tags`, `externalDocs` | metadata-only | Emitted under document metadata when enabled. |
 | Deprecated operations/components | exact | Included by default; can be skipped with `includeDeprecated: false`. |
 | Outbound client SDK (`includeClient`) | exact/metadata-only | Opt-in `api/client.ts`; only `application/json` request/response bodies are serialized/parsed automatically. |
-| Server stub (`includeServer`) | exact/metadata-only | Opt-in `api/server.ts`; dispatches through `getRoute`, JSON bodies only; examples are synthesized best-effort where the document has none. |
+| Server (`includeServer`) | exact/metadata-only | Opt-in `api/server.ts`; enforces `security` through verifiers, JSON and form bodies; examples are synthesized best-effort where the document has none. |
+| MCP OAuth (`includeMcpOauth`) | exact | Opt-in `api/mcp-oauth.ts`; authorization code with PKCE S256 for public clients, stateless dynamic registration. |
 | MCP server (`includeMcp`, `includeMcpWorker`) | exact/metadata-only | Opt-in `api/mcp.ts` and `api/mcp-worker.ts`; one tool per operation with flat arguments and documented output schemas, calls go through the generated client (JSON bodies only); MCP `2026-07-28`, plus the 2025 revisions without sessions, over stateless Streamable HTTP. |
 
 JSON Schema and OpenAPI schema keywords:
@@ -410,6 +573,8 @@ JSON Schema and OpenAPI schema keywords:
 | OpenAPI 3.1 type arrays including `null` | exact | Emits nullable or union schemas where representable. |
 | `enum`, `const` | exact | Literal-safe values are emitted deterministically. |
 | `default` | exact/warning | Defaults are emitted when literal-safe and compatible enough to trust. |
+| `description` | exact | Emitted as `.describe(...)` (parameter descriptions too), unless `includeDescriptions` is false. |
+| `additionalProperties` | exact | `false` gives a strict object; an explicit `true` stays open even with `strictObjects`. |
 | `format` for common strings | exact/unsupported | Known formats use Zod helpers; unknown formats are diagnosed. |
 | `format` registered via `customFormats` | helper-backed | Emits a call to a consumer-supplied function; consumer owns validation/normalization and any runtime dependency. |
 | String, number, array, and object bounds | exact | Uses native Zod checks where available. |

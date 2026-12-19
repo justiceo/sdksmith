@@ -10,10 +10,12 @@ import {
   escapePointer,
   literalObjectExpression,
   objectExpression,
+  pureExpression,
   sanitizeIdentifier,
   uniqueName,
   zodObjectExpression,
 } from "./emit.js";
+import { type InputPlan, inputPlan, inputTypeExpression } from "./input.js";
 
 export interface OperationEntry {
   exportName: string;
@@ -23,6 +25,13 @@ export interface OperationEntry {
   pathItem: Record<string, unknown>;
   operation: Record<string, unknown>;
   operationPath: string;
+  /** Effective security requirements (the operation's, else the document's). */
+  security: unknown[];
+  /** Documented response status keys ("200", "4XX", "default"). */
+  statuses: string[];
+  /** Emitted query/path serialization metadata, when any parameter has explicit serialization. */
+  serialization?: string;
+  input: InputPlan;
 }
 
 export interface OperationsResult {
@@ -41,6 +50,8 @@ export function convertOperations(
   const exportNames: string[] = [];
   const entries: OperationEntry[] = [];
   const usedNames = new Map<string, number>();
+  const schemaTypeNames = shared.options.includeInferredTypes ? [...shared.names.typeNames.values()] : [];
+  const usedTypeNames = new Map<string, number>(schemaTypeNames.map((name) => [name, 1]));
 
   for (const pathKey of Object.keys(paths).sort()) {
     if (!pathKey.startsWith("/")) {
@@ -63,6 +74,19 @@ export function convertOperations(
         ),
       );
     }
+    // OpenAPI 3.2 adds the QUERY method and arbitrary methods under additionalOperations.
+    for (const key of ["query", "additionalOperations"] as const) {
+      if (pathItem[key] !== undefined) {
+        shared.diagnostics.push(
+          diagnostic(
+            "unsupported.method",
+            `${key === "query" ? "The QUERY method" : "additionalOperations"} is not supported; skipping it.`,
+            `#/paths/${escapePointer(pathKey)}/${key}`,
+            shared.options,
+          ),
+        );
+      }
+    }
     for (const method of httpMethods) {
       const operation = asRecord(pathItem[method]);
       if (!operation) {
@@ -82,12 +106,35 @@ export function convertOperations(
         `operations/${baseName}`,
         shared.diagnostics,
       );
-      exportNames.push(exportName);
-      entries.push({ exportName, operationId: baseName, method, pathKey, pathItem, operation, operationPath });
-      const request = convertOperationRequest(pathKey, pathItem, operation, operationPath, shared);
+      const {
+        expression: request,
+        parameters,
+        serialization,
+      } = convertOperationRequest(pathKey, pathItem, operation, operationPath, shared);
       const responses = convertOperationResponses(operation, operationPath, shared);
       const security = operation.security !== undefined ? operation.security : (globalSecurity ?? []);
       validateSecurityRequirements(security, `${operationPath}/security`, shared);
+      const input = inputPlan(
+        parameterNames(parameters, "params"),
+        parameterNames(parameters, "query"),
+        operation.requestBody,
+        shared.components,
+        shared.options.mediaTypes,
+      );
+      exportNames.push(exportName);
+      entries.push({
+        exportName,
+        operationId: baseName,
+        method,
+        pathKey,
+        pathItem,
+        operation,
+        operationPath,
+        security: Array.isArray(security) ? security : [],
+        statuses: Object.keys(asRecord(operation.responses) ?? {}).filter(isResponseStatus),
+        serialization,
+        input,
+      });
       const tags = Array.isArray(operation.tags)
         ? Array.from(new Set(operation.tags.filter((tag): tag is string => typeof tag === "string"))).sort()
         : [];
@@ -127,7 +174,9 @@ export function convertOperations(
         operationProperties.externalDocs = literalObjectExpression(operation.externalDocs, 0);
       }
       lines.push("");
-      lines.push(`export const ${exportName} = ${objectExpression(operationProperties, 0)} as const;`);
+      lines.push(
+        `export const ${exportName} = ${pureExpression(`${objectExpression(operationProperties, 0)} as const`, shared.options)};`,
+      );
       if (shared.options.includeOperationTypes) {
         const typeBase = exportName.endsWith(shared.options.operationNameSuffix)
           ? exportName.slice(0, -shared.options.operationNameSuffix.length)
@@ -135,10 +184,22 @@ export function convertOperations(
         const typePrefix = typeBase.charAt(0).toUpperCase() + typeBase.slice(1);
         lines.push(`export type ${typePrefix}Request = typeof ${exportName}.request;`);
         lines.push(`export type ${typePrefix}Responses = typeof ${exportName}.responses;`);
+        const inputTypeName = uniqueName(
+          `${typePrefix}Input`,
+          usedTypeNames,
+          `operations/${baseName}`,
+          shared.diagnostics,
+        );
+        lines.push(`/** Path parameters, query and body merged, as parsed. */`);
+        lines.push(`export type ${inputTypeName} = ${inputTypeExpression(input, exportName)};`);
       }
     }
   }
   return { lines, exportNames, entries };
+}
+
+function parameterNames(parameters: ConvertedParameter[], location: ConvertedParameter["location"]): string[] {
+  return parameters.filter((parameter) => parameter.location === location).map((parameter) => parameter.name);
 }
 
 function convertOperationRequest(
@@ -147,7 +208,7 @@ function convertOperationRequest(
   operation: Record<string, unknown>,
   operationPath: string,
   shared: SharedContext,
-): string {
+): { expression: string; parameters: ConvertedParameter[]; serialization?: string } {
   const merged = new Map<string, ConvertedParameter>();
   const addParameter = (parameter: unknown, path: string): void => {
     const converted = convertParameter(parameter, path, shared);
@@ -193,10 +254,15 @@ function convertOperationRequest(
   if (shared.options.includeDefaultValues || body !== "undefined") {
     requestProperties.body = body;
   }
-  if (serialization.length > 0) {
-    requestProperties.serialization = arrayExpression(serialization, 0);
+  const serializationExpression = serialization.length > 0 ? arrayExpression(serialization, 0) : undefined;
+  if (serializationExpression) {
+    requestProperties.serialization = serializationExpression;
   }
-  return objectExpression(requestProperties, 0);
+  return {
+    expression: objectExpression(requestProperties, 0),
+    parameters: Array.from(merged.values()),
+    serialization: serializationExpression,
+  };
 }
 
 function convertOperationResponses(

@@ -1,0 +1,8 @@
+[
+  {
+    "level": "warning",
+    "code": "unsupported.mediaType",
+    "message": "No configured media types were found.",
+    "path": "#/paths/~1oauth~1token/post/requestBody/content"
+  }
+]

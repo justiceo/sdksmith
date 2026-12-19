@@ -2,7 +2,7 @@
 
 import * as z from "zod";
 
-export const missingPathParamOperation = {
+export const missingPathParamOperation = /* @__PURE__ */ (() => ({
   operationId: "missingPathParam",
   method: "get",
   path: "/missing/{userId}",
@@ -23,9 +23,11 @@ export const missingPathParamOperation = {
       description: "linked",
     },
   },
-} as const;
+} as const))();
 export type MissingPathParamRequest = typeof missingPathParamOperation.request;
 export type MissingPathParamResponses = typeof missingPathParamOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type MissingPathParamInput = z.output<typeof missingPathParamOperation.request.params>;
 
 export const noResponsesOperation = {
   operationId: "noResponses",
@@ -36,8 +38,10 @@ export const noResponsesOperation = {
 } as const;
 export type NoResponsesRequest = typeof noResponsesOperation.request;
 export type NoResponsesResponses = typeof noResponsesOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type NoResponsesInput = Record<string, never>;
 
-export const uploadOperation = {
+export const uploadOperation = /* @__PURE__ */ (() => ({
   operationId: "upload",
   method: "post",
   path: "/upload",
@@ -62,6 +66,8 @@ export const uploadOperation = {
     ],
   },
   responses: {},
-} as const;
+} as const))();
 export type UploadRequest = typeof uploadOperation.request;
 export type UploadResponses = typeof uploadOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type UploadInput = z.output<typeof uploadOperation.request.query>;

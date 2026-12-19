@@ -1,11 +1,9 @@
-// Runtime source for the generated MCP server (api/mcp.ts). Like client-helper.ts, this is emitted
-// into generated output, not executed by the converter. It relies on `clientRequest`, `ClientConfig`,
-// `ClientOperationInput` and `ClientOperationShape` from the generated client being in scope.
+// Runtime source for api/mcp.ts; expects the generated client's clientRequest and Client* types in scope.
 export function mcpHelperCode(): string[] {
   return [
     "export type McpToolAnnotations = { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };",
     "export type McpToolDefinition = {",
-    "  operation: ClientOperationShape;",
+    "  operation: ClientOperationShape & { responses: Record<string, unknown> };",
     "  title?: string;",
     "  description: string;",
     "  annotations: McpToolAnnotations;",
@@ -359,8 +357,7 @@ export function mcpHelperCode(): string[] {
     "  if (!result.response.ok) return mcpText(body ? `HTTP ${result.status}\\n${body}` : `HTTP ${result.status}`, true);",
     "  const output = mcpOutput(tool);",
     "  const key = mcpResponseKey(tool.operation.responses, result.status);",
-    "  // Documented results promise structuredContent matching outputSchema, so an undocumented or malformed success is",
-    "  // an error rather than a result that breaks the schema.",
+    "  // An undocumented or malformed success is an error, since results promise structuredContent matching outputSchema.",
     "  const undocumented = output !== undefined && !(key !== undefined && output.keys.includes(key));",
     "  const responseIssues = result.success ? undefined : result.issues;",
     "  if (undocumented || responseIssues) {",

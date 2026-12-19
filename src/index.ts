@@ -10,9 +10,19 @@ import {
   resolveOptions,
 } from "./core.js";
 import { type ConversionDiagnostic, diagnostic } from "./diagnostics.js";
-import { asRecord, buildNames, customFormatImportLines, escapePointer, helperCode, usedIdentifiers } from "./emit.js";
+import {
+  asRecord,
+  buildNames,
+  customFormatImportLines,
+  escapePointer,
+  helperCode,
+  pureExpression,
+  usedIdentifiers,
+} from "./emit.js";
+import { filterDocument } from "./filter.js";
 import { convertMcpFunctions, mcpWorkerLines } from "./mcp.js";
 import { mcpHelperCode } from "./mcp-helper.js";
+import { mcpOauthLines } from "./mcp-oauth.js";
 import { convertOperations } from "./operations.js";
 import { routeHelperCode } from "./route-helper.js";
 import { componentHasCycle, convertSchema, findCycleEdges } from "./schema.js";
@@ -34,6 +44,10 @@ export interface ConversionResult {
 
 const generatedBanner = "// AUTO-GENERATED FILE. DO NOT EDIT.";
 
+function generatedFile(lines: string[]): string {
+  return `${generatedBanner}\n\n${lines.join("\n")}\n`;
+}
+
 const helperExportNames = [
   "__sdksmithStableJson",
   "__sdksmithOneOf",
@@ -49,7 +63,8 @@ const helperExportNames = [
 export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiToZodOptions = {}): ConversionResult {
   const resolved = resolveOptions(options);
   const diagnostics: ConversionDiagnostic[] = [];
-  const documentObject = asRecord(document);
+  const rawDocument = asRecord(document);
+  const documentObject = rawDocument ? filterDocument(rawDocument, resolved, diagnostics) : undefined;
   const dialect = openApiDialect(documentObject?.openapi);
   const helpers = new Set<HelperName>();
   const customFormatsUsed = new Set<string>();
@@ -59,7 +74,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
       level: "error",
       code: "invalid.openapiVersion",
       path: "#/openapi",
-      message: "OpenAPI version must start with 3.0. or 3.1.",
+      message: "OpenAPI version must start with 3.0., 3.1. or 3.2.",
     });
   }
 
@@ -105,7 +120,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
       depth: { current: 0 },
     });
     const annotation = componentHasCycle(componentName, cycles) ? ": z.ZodTypeAny" : "";
-    schemaLines.push(`export const ${schemaName}${annotation} = ${expression};`);
+    schemaLines.push(`export const ${schemaName}${annotation} = ${pureExpression(expression, resolved)};`);
     if (resolved.includeInferredTypes) {
       schemaLines.push(`export type ${names.typeNames.get(componentName)!} = z.infer<typeof ${schemaName}>;`);
     }
@@ -175,7 +190,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     if (includeClient) {
       const clientFunctions = convertClientFunctions(operations, { options: resolved, diagnostics });
       lines.push("");
-      lines.push(...clientHelperCode());
+      lines.push(...clientHelperCode(resolved.clientValidation));
       lines.push(...clientFunctions.lines);
     }
 
@@ -193,16 +208,21 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
       lines.splice(1, 0, ...customFormatLines);
     }
 
-    const singleFileOutputs: GeneratedOutput[] = [
-      { path: resolved.outputFileName, contents: `${generatedBanner}\n\n${lines.join("\n")}\n` },
-    ];
+    const singleFileOutputs: GeneratedOutput[] = [{ path: resolved.outputFileName, contents: generatedFile(lines) }];
+    const directoryEnd = resolved.outputFileName.lastIndexOf("/") + 1;
+    const outputDirectory = resolved.outputFileName.slice(0, directoryEnd);
     if (resolved.includeMcpWorker) {
-      const slash = resolved.outputFileName.lastIndexOf("/");
-      const dir = resolved.outputFileName.slice(0, slash + 1);
-      const module = `./${resolved.outputFileName.slice(slash + 1).replace(/\.[cm]?tsx?$/, "")}`;
+      const module = `./${resolved.outputFileName.slice(directoryEnd).replace(/\.[cm]?tsx?$/, "")}`;
       singleFileOutputs.push({
-        path: `${dir}mcp-worker.ts`,
-        contents: `${generatedBanner}\n\n${mcpWorkerLines(module).join("\n")}\n`,
+        path: `${outputDirectory}mcp-worker.ts`,
+        contents: generatedFile(mcpWorkerLines(module)),
+      });
+    }
+
+    if (resolved.includeMcpOauth) {
+      singleFileOutputs.push({
+        path: `${outputDirectory}mcp-oauth.ts`,
+        contents: generatedFile(mcpOauthLines(documentObject)),
       });
     }
 
@@ -246,8 +266,8 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
   operationsOutputLines.push(...operations.lines);
 
   const outputs: GeneratedOutput[] = [
-    { path: "api/schema.ts", contents: `${generatedBanner}\n\n${schemaOutputLines.join("\n")}\n` },
-    { path: "api/operations.ts", contents: `${generatedBanner}\n\n${operationsOutputLines.join("\n")}\n` },
+    { path: "api/schema.ts", contents: generatedFile(schemaOutputLines) },
+    { path: "api/operations.ts", contents: generatedFile(operationsOutputLines) },
   ];
 
   if (resolved.includeRouteMap) {
@@ -258,7 +278,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     routerLines.push("");
     routerLines.push(`export const routes = [${operations.exportNames.join(", ")}] as const;`);
     routerLines.push(...routeHelperCode());
-    outputs.push({ path: "api/router.ts", contents: `${generatedBanner}\n\n${routerLines.join("\n")}\n` });
+    outputs.push({ path: "api/router.ts", contents: generatedFile(routerLines) });
   }
 
   if (includeServer) {
@@ -266,21 +286,22 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     if (operations.exportNames.length > 0) {
       serverLines.push(`import { ${operations.exportNames.join(", ")} } from "./operations";`);
     }
-    serverLines.push('import { getRoute, type RouteRequest } from "./router";');
+    serverLines.push('import { findRoute, parseRoute, type RouteRequest } from "./router";');
     serverLines.push(...serverHelperCode());
     serverLines.push(...convertServerFunctions(operations, serverShared).lines);
-    outputs.push({ path: "api/server.ts", contents: `${generatedBanner}\n\n${serverLines.join("\n")}\n` });
+    outputs.push({ path: "api/server.ts", contents: generatedFile(serverLines) });
   }
 
   if (includeClient) {
     const clientFunctions = convertClientFunctions(operations, { options: resolved, diagnostics });
-    const clientBodyLines = [...clientHelperCode(), ...clientFunctions.lines];
-    const clientLines = ['import * as z from "zod";'];
+    const clientBodyLines = [...clientHelperCode(resolved.clientValidation), ...clientFunctions.lines];
+    const typesOnly = resolved.clientValidation === "none" ? "type " : "";
+    const clientLines = [`import ${typesOnly}* as z from "zod";`];
     if (operations.exportNames.length > 0) {
-      clientLines.push(`import { ${operations.exportNames.join(", ")} } from "./operations";`);
+      clientLines.push(`import ${typesOnly}{ ${operations.exportNames.join(", ")} } from "./operations";`);
     }
     clientLines.push(...clientBodyLines);
-    outputs.push({ path: "api/client.ts", contents: `${generatedBanner}\n\n${clientLines.join("\n")}\n` });
+    outputs.push({ path: "api/client.ts", contents: generatedFile(clientLines) });
   }
 
   if (includeMcp) {
@@ -293,13 +314,20 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
       'import { clientRequest, type ClientConfig, type ClientOperationInput, type ClientOperationShape } from "./client";',
     );
     mcpOutputLines.push(...mcpLines());
-    outputs.push({ path: "api/mcp.ts", contents: `${generatedBanner}\n\n${mcpOutputLines.join("\n")}\n` });
+    outputs.push({ path: "api/mcp.ts", contents: generatedFile(mcpOutputLines) });
   }
 
   if (resolved.includeMcpWorker) {
     outputs.push({
       path: "api/mcp-worker.ts",
-      contents: `${generatedBanner}\n\n${mcpWorkerLines("./mcp").join("\n")}\n`,
+      contents: generatedFile(mcpWorkerLines("./mcp")),
+    });
+  }
+
+  if (resolved.includeMcpOauth) {
+    outputs.push({
+      path: "api/mcp-oauth.ts",
+      contents: generatedFile(mcpOauthLines(documentObject)),
     });
   }
 

@@ -20,15 +20,15 @@ export const openApiMetadata = {
   ],
 } as const;
 
-export const ErrorSchema = z.object({
+export const ErrorSchema = /* @__PURE__ */ (() => (z.object({
   message: z.string(),
-});
+})))();
 export type Error = z.infer<typeof ErrorSchema>;
 
-export const UserSchema = z.object({
+export const UserSchema = /* @__PURE__ */ (() => (z.object({
   email: z.email(),
   id: z.uuid(),
-});
+})))();
 export type User = z.infer<typeof UserSchema>;
 
-export const BearerAuthSecurity = z.object({ headers: z.object({ authorization: z.string().regex(new RegExp("^Bearer .+$")) }) });
+export const BearerAuthSecurity = /* @__PURE__ */ (() => (z.object({ headers: z.object({ authorization: z.string().regex(new RegExp("^Bearer .+$")) }) })))();

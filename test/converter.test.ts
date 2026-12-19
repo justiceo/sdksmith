@@ -3,8 +3,10 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { convertOpenApiToZod } from "../src/index.js";
+import * as z from "zod";
+import { type ConvertOpenApiToZodOptions, convertOpenApiToZod } from "../src/index.js";
 import { loadOpenApiDocument } from "../src/loader.js";
 
 const execFileAsync = promisify(execFile);
@@ -31,6 +33,7 @@ const fixtures = [
   "refs-invalid-realworld",
   "names-realworld",
   "petstore",
+  "secured",
 ] as const;
 
 async function readFixture(name: string, file: string): Promise<string> {
@@ -288,7 +291,9 @@ describe("fixture conversion", () => {
         "--include-server",
       ]);
       const contents = await readFile(join(dir, "api", "server.ts"), "utf8");
-      expect(contents).toContain("export function createServer(options: ServerOptions = {})");
+      expect(contents).toContain(
+        "export function createServer<App = undefined, V extends ServerSecurity<App> = ServerSecurity<App>>(",
+      );
       expect(contents).toContain("export const serverExamples = {");
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -316,8 +321,8 @@ describe("fixture conversion", () => {
         "--include-client",
       ]);
       const contents = await readFile(join(dir, "api", "client.ts"), "utf8");
-      expect(contents).toContain("export async function getUser(");
-      expect(contents).toContain("export function createClient(config: ClientConfig)");
+      expect(contents).toContain("export async function getUser<const C extends ClientConfig>(");
+      expect(contents).toContain("export function createClient<const C extends ClientConfig>(config: C)");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1031,7 +1036,7 @@ describe("custom formats", () => {
   };
 
   it("applies a registered custom format with no options", () => {
-    const result = convertOpenApiToZod(document, { outputMode: "singleFile", customFormats });
+    const result = convertOpenApiToZod(document, { outputMode: "singleFile", customFormats, pureAnnotations: false });
     const contents = result.outputs[0].contents;
 
     expect(contents).toContain('import { phoneNumberFormat } from "../../utils/phone.js";');
@@ -1042,7 +1047,7 @@ describe("custom formats", () => {
   });
 
   it("emits x-format-options as a literal third argument", () => {
-    const result = convertOpenApiToZod(document, { outputMode: "singleFile", customFormats });
+    const result = convertOpenApiToZod(document, { outputMode: "singleFile", customFormats, pureAnnotations: false });
     const contents = result.outputs[0].contents;
 
     expect(contents).toContain(
@@ -1052,7 +1057,7 @@ describe("custom formats", () => {
   });
 
   it("deduplicates the import for a custom format used by multiple fields", () => {
-    const result = convertOpenApiToZod(document, { outputMode: "singleFile", customFormats });
+    const result = convertOpenApiToZod(document, { outputMode: "singleFile", customFormats, pureAnnotations: false });
     const contents = result.outputs[0].contents;
     const occurrences = contents.split('import { domainNameFormat } from "../../utils/domain.js";').length - 1;
 
@@ -1068,7 +1073,7 @@ describe("custom formats", () => {
   });
 
   it("still diagnoses an unregistered format as unsupported.format", () => {
-    const result = convertOpenApiToZod(document, { outputMode: "singleFile", customFormats });
+    const result = convertOpenApiToZod(document, { outputMode: "singleFile", customFormats, pureAnnotations: false });
 
     expect(result.diagnostics).toContainEqual(
       expect.objectContaining({ code: "unsupported.format", path: "#/components/schemas/Legacy/format" }),
@@ -1193,7 +1198,11 @@ describe("custom formats", () => {
         },
       },
     };
-    const result = convertOpenApiToZod(invalidOptionsDocument, { outputMode: "singleFile", customFormats });
+    const result = convertOpenApiToZod(invalidOptionsDocument, {
+      outputMode: "singleFile",
+      customFormats,
+      pureAnnotations: false,
+    });
 
     expect(result.diagnostics).toContainEqual(
       expect.objectContaining({
@@ -1218,7 +1227,11 @@ describe("custom formats", () => {
         },
       },
     };
-    const result = convertOpenApiToZod(unsafeOptionsDocument, { outputMode: "singleFile", customFormats });
+    const result = convertOpenApiToZod(unsafeOptionsDocument, {
+      outputMode: "singleFile",
+      customFormats,
+      pureAnnotations: false,
+    });
 
     expect(result.diagnostics).toContainEqual(
       expect.objectContaining({
@@ -1243,6 +1256,7 @@ describe("custom formats", () => {
     };
     const result = convertOpenApiToZod(overrideDocument, {
       outputMode: "singleFile",
+      pureAnnotations: false,
       customFormats: { email: { module: "../../utils/email.js", import: "emailFormat" } },
     });
 
@@ -1271,6 +1285,7 @@ describe("custom formats", () => {
     };
     const result = convertOpenApiToZod(constrainedDocument, {
       outputMode: "singleFile",
+      pureAnnotations: false,
       customFormats: { slug: { module: "../../utils/slug.js", import: "slugFormat" } },
     });
 
@@ -1332,7 +1347,7 @@ describe("built-in formats", () => {
       paths: {},
       components: { schemas: { Value: { type, format } } },
     };
-    const result = convertOpenApiToZod(document, { outputMode: "singleFile" });
+    const result = convertOpenApiToZod(document, { outputMode: "singleFile", pureAnnotations: false });
     return { contents: result.outputs[0].contents, diagnostics: result.diagnostics };
   }
   function schemaFor(format: string, type: "string" | "integer" | "number" = "string") {
@@ -1389,5 +1404,404 @@ describe("built-in formats", () => {
   it("still diagnoses a truly unknown format as unsupported.format", () => {
     const contents = schemaFor("not-a-real-format");
     expect(contents).toContain("export const ValueSchema = z.string();");
+  });
+});
+
+type Schemas = Record<string, unknown>;
+
+function specWithSchemas(schemas: Schemas, extra: Record<string, unknown> = {}, openapi = "3.1.0") {
+  return { openapi, info: { title: "T", version: "1" }, paths: {}, components: { schemas }, ...extra };
+}
+
+function generatedText(doc: unknown, options: ConvertOpenApiToZodOptions = {}): string {
+  return convertOpenApiToZod(doc, { outputMode: "singleFile", pureAnnotations: false, ...options })
+    .outputs.map((output) => output.contents)
+    .join("\n");
+}
+
+// Imports a single-file conversion, to check behavior rather than emitted text.
+// Compiles a single-file conversion, plus `usage` importing from "./schemas", with tsc --strict.
+async function typecheckGenerated(doc: unknown, options: ConvertOpenApiToZodOptions, usage = ""): Promise<void> {
+  const dir = await mkdtemp(join(process.cwd(), ".generated-typecheck-"));
+  try {
+    await writeFile(join(dir, "schemas.ts"), generatedText(doc, options), "utf8");
+    await writeFile(join(dir, "usage.ts"), `${usage}\nexport {};\n`, "utf8");
+    await execFileAsync(join(process.cwd(), "node_modules", ".bin", "tsc"), [
+      "--noEmit",
+      "--strict",
+      "--skipLibCheck",
+      "--target",
+      "ES2022",
+      "--module",
+      "ESNext",
+      "--moduleResolution",
+      "bundler",
+      "--lib",
+      "ES2022,DOM",
+      join(dir, "schemas.ts"),
+      join(dir, "usage.ts"),
+    ]).catch((error: Error & { stdout?: string }) => {
+      throw new Error(error.stdout ?? error.message, { cause: error });
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function importGenerated(
+  doc: unknown,
+  options: ConvertOpenApiToZodOptions = {},
+): Promise<Record<string, z.ZodType>> {
+  const dir = await mkdtemp(join(process.cwd(), ".generated-generation-"));
+  try {
+    const file = join(dir, "schemas.mts");
+    await writeFile(file, generatedText(doc, options), "utf8");
+    return (await import(pathToFileURL(file).href)) as Record<string, z.ZodType>;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+describe("descriptions", () => {
+  const doc = specWithSchemas({
+    Pet: {
+      type: "object",
+      description: "A pet.",
+      required: ["name"],
+      properties: {
+        name: { type: "string", description: "What it answers to." },
+        owner: { $ref: "#/components/schemas/Owner", description: "Who feeds it." },
+      },
+    },
+    Owner: { type: "object", properties: { id: { type: "string" } } },
+  });
+
+  it("reach the JSON Schema, including a description beside a $ref", async () => {
+    const { PetSchema } = await importGenerated(doc);
+    const json = z.toJSONSchema(PetSchema!, { io: "input" }) as {
+      description?: string;
+      properties: Record<string, { description?: string }>;
+    };
+    expect(json.description).toBe("A pet.");
+    expect(json.properties.name?.description).toBe("What it answers to.");
+    expect(json.properties.owner?.description).toBe("Who feeds it.");
+  });
+
+  it("are left out with includeDescriptions: false", async () => {
+    const { PetSchema } = await importGenerated(doc, { includeDescriptions: false });
+    expect(PetSchema!.description).toBeUndefined();
+  });
+
+  it("carry parameter descriptions", async () => {
+    const withParam = {
+      ...specWithSchemas({}),
+      paths: {
+        "/a": {
+          get: {
+            operationId: "getA",
+            parameters: [{ name: "q", in: "query", description: "Search words.", schema: { type: "string" } }],
+            responses: { "204": { description: "OK" } },
+          },
+        },
+      },
+    };
+    const { getAOperation } = await importGenerated(withParam);
+    const query = (getAOperation as unknown as { request: { query: z.ZodType } }).request.query;
+    const json = z.toJSONSchema(query, { io: "input" }) as {
+      properties: Record<string, { description?: string }>;
+      required?: string[];
+    };
+    expect(json.properties.q?.description).toBe("Search words.");
+    expect(json.required ?? []).not.toContain("q");
+  });
+});
+
+describe("keywords beside $ref", () => {
+  const schemas = {
+    Name: { type: "string", minLength: 1 },
+    Base: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+    Holder: {
+      type: "object",
+      required: ["short", "extended"],
+      properties: {
+        short: { $ref: "#/components/schemas/Name", maxLength: 3 },
+        withDefault: { $ref: "#/components/schemas/Name", default: "x" },
+        extended: { $ref: "#/components/schemas/Base", required: ["label"], properties: { label: { type: "string" } } },
+      },
+    },
+  };
+
+  it("apply in OpenAPI 3.1", async () => {
+    const { HolderSchema } = await importGenerated(specWithSchemas(schemas));
+    const valid = { short: "abc", extended: { id: "1", label: "l" } };
+    expect(HolderSchema!.parse(valid)).toEqual({ ...valid, withDefault: "x" });
+    expect(HolderSchema!.safeParse({ ...valid, short: "abcd" }).success).toBe(false);
+    expect(HolderSchema!.safeParse({ ...valid, extended: { id: "1" } }).success).toBe(false);
+  });
+
+  it("apply to cyclic targets without inlining them", async () => {
+    const { HolderSchema, NodeSchema } = await importGenerated(
+      specWithSchemas({
+        Holder: {
+          type: "object",
+          properties: { base: { $ref: "#/components/schemas/Base", required: ["id"] } },
+        },
+        Base: {
+          type: "object",
+          properties: { id: { type: "string" }, holder: { $ref: "#/components/schemas/Holder" } },
+        },
+        Node: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            child: { $ref: "#/components/schemas/Node", required: ["id"] },
+          },
+        },
+      }),
+    );
+    expect(HolderSchema!.safeParse({ base: { id: "1", holder: {} } }).success).toBe(true);
+    expect(HolderSchema!.safeParse({ base: {} }).success).toBe(false);
+    expect(NodeSchema!.safeParse({ child: { id: "1", child: { id: "2" } } }).success).toBe(true);
+    expect(NodeSchema!.safeParse({ child: {} }).success).toBe(false);
+  });
+
+  it("raise no warnings in OpenAPI 3.1, except for keywords that aren't applied", () => {
+    const result = convertOpenApiToZod(specWithSchemas(schemas));
+    expect(result.diagnostics.filter((item) => item.code === "unsupported.refSibling")).toEqual([]);
+  });
+
+  it("are ignored, with a warning, in OpenAPI 3.0", async () => {
+    const result = convertOpenApiToZod(specWithSchemas(schemas, {}, "3.0.3"));
+    const paths = result.diagnostics.filter((item) => item.code === "unsupported.refSibling").map((item) => item.path);
+    expect(paths).toContain("#/components/schemas/Holder/properties/short/maxLength");
+    const { HolderSchema } = await importGenerated(specWithSchemas(schemas, {}, "3.0.3"));
+    const parsed = HolderSchema!.parse({ short: "abcd", extended: { id: "1" } }) as Record<string, unknown>;
+    expect(parsed).not.toHaveProperty("withDefault");
+  });
+});
+
+describe("strict objects", () => {
+  it("keep an explicit additionalProperties: true open", async () => {
+    const { OpenSchema, ClosedSchema } = await importGenerated(
+      specWithSchemas({
+        Open: { type: "object", additionalProperties: true, properties: { a: { type: "string" } } },
+        Closed: { type: "object", properties: { a: { type: "string" } } },
+      }),
+      { strictObjects: true },
+    );
+    expect(OpenSchema!.safeParse({ a: "x", extra: 1 }).success).toBe(true);
+    expect(ClosedSchema!.safeParse({ a: "x", extra: 1 }).success).toBe(false);
+  });
+});
+
+describe("OpenAPI 3.2", () => {
+  it("converts with the 3.1 dialect and warns on what it skips", async () => {
+    const doc = {
+      ...specWithSchemas({ A: { type: ["string", "null"] } }, {}, "3.2.0"),
+      paths: { "/a": { query: { operationId: "queryA", responses: { "204": { description: "OK" } } } } },
+    };
+    const result = convertOpenApiToZod(doc);
+    expect(result.diagnostics.some((item) => item.level === "error")).toBe(false);
+    expect(result.diagnostics).toContainEqual(
+      expect.objectContaining({ code: "unsupported.method", path: "#/paths/~1a/query" }),
+    );
+    const { ASchema } = await importGenerated(doc);
+    expect(ASchema!.safeParse("x").success).toBe(true);
+    expect(ASchema!.safeParse(null).success).toBe(true);
+  });
+});
+
+describe("operation filters", () => {
+  const op = (operationId: string, tags: string[], ref: string, extra: Record<string, unknown> = {}) => ({
+    operationId,
+    tags,
+    responses: {
+      "200": {
+        description: "OK",
+        content: { "application/json": { schema: { $ref: `#/components/schemas/${ref}` } } },
+      },
+    },
+    ...extra,
+  });
+  const doc = {
+    ...specWithSchemas({
+      Public: { type: "object", properties: { a: { $ref: "#/components/schemas/Shared" } } },
+      Staff: { type: "object", properties: { b: { type: "string" } } },
+      Shared: { type: "string" },
+    }),
+    paths: {
+      "/public": { get: op("publicGet", ["public"], "Public") },
+      "/staff": { get: op("staffGet", ["staff"], "Staff", { "x-mcp": false }) },
+    },
+  };
+
+  it("keep tagged operations and drop components nothing reaches", () => {
+    const text = generatedText(doc, { excludeTags: ["staff"] });
+    expect(text).toContain("publicGetOperation");
+    expect(text).toContain("SharedSchema");
+    expect(text).not.toContain("staffGetOperation");
+    expect(text).not.toContain("StaffSchema");
+    expect(generatedText(doc, { includeTags: ["staff"] })).not.toContain("publicGetOperation");
+  });
+
+  it("keep schemas reachable only through a discriminator mapping", () => {
+    const mapped = {
+      ...specWithSchemas({
+        Pet: {
+          type: "object",
+          required: ["kind"],
+          properties: { kind: { type: "string" } },
+          discriminator: { propertyName: "kind", mapping: { dog: "#/components/schemas/Dog", cat: "Cat" } },
+        },
+        Dog: { type: "object", properties: { bark: { type: "boolean" } } },
+        Cat: { type: "object", properties: { purr: { type: "boolean" } } },
+      }),
+      paths: { "/pet": { get: op("petGet", ["public"], "Pet") } },
+    };
+    const text = generatedText(mapped, { includeTags: ["public"] });
+    expect(text).toContain("DogSchema");
+    expect(text).toContain("CatSchema");
+  });
+
+  it("select by operationId and by x-mcp", () => {
+    expect(generatedText(doc, { operationIds: ["staffGet"] })).not.toContain("publicGetOperation");
+    expect(generatedText(doc, { onlyMcp: true })).not.toContain("staffGetOperation");
+    const result = convertOpenApiToZod(doc, { operationIds: ["nope"] });
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: "filter.unknownOperation" }));
+  });
+});
+
+describe("pure annotations", () => {
+  it("wrap generated constants by default, and not with pureAnnotations: false", () => {
+    const doc = specWithSchemas({ A: { type: "string" } });
+    expect(convertOpenApiToZod(doc).outputs[0]!.contents).toContain(
+      "export const ASchema = /* @__PURE__ */ (() => (z.string()))();",
+    );
+    expect(generatedText(doc)).toContain("export const ASchema = z.string();");
+  });
+});
+
+describe("flat input types", () => {
+  it("merge parameters and body, prefixing colliding names", async () => {
+    const doc = {
+      ...specWithSchemas({
+        Body: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+        Named: { type: "object", required: ["name"], properties: { name: { type: "string" } } },
+      }),
+      paths: {
+        "/c/{id}": {
+          post: {
+            operationId: "postC",
+            parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/Named", properties: { id: { type: "string" } } },
+                },
+              },
+            },
+            responses: { "204": { description: "OK" } },
+          },
+        },
+        "/a/{id}": {
+          post: {
+            operationId: "postA",
+            parameters: [
+              { name: "id", in: "path", required: true, schema: { type: "string" } },
+              { name: "page", in: "query", schema: { type: "integer" } },
+            ],
+            requestBody: {
+              required: true,
+              content: { "application/json": { schema: { $ref: "#/components/schemas/Body" } } },
+            },
+            responses: { "204": { description: "OK" } },
+          },
+        },
+        "/b": {
+          post: {
+            operationId: "postB",
+            requestBody: {
+              required: true,
+              content: { "application/json": { schema: { type: "array", items: { type: "string" } } } },
+            },
+            responses: { "204": { description: "OK" } },
+          },
+        },
+      },
+    };
+    await typecheckGenerated(
+      doc,
+      {},
+      `import type { PostAInput, PostBInput, PostCInput } from "./schemas";
+const a: PostAInput = { path_id: "p", id: "b", page: 1 };
+// @ts-expect-error the path parameter is renamed, since the body also has an id
+const unprefixed: PostAInput = { id: "b" };
+const b: PostBInput = { body: ["x"] };
+const c: PostCInput = { path_id: "p", id: "b", name: "n" };
+// @ts-expect-error the body's id beside its $ref also renames the path parameter
+const unprefixedC: PostCInput = { id: "b", name: "n" };
+void [a, unprefixed, b, c, unprefixedC];
+`,
+    );
+  }, 30000);
+});
+
+describe("generated names", () => {
+  it("rename an operation's Input type that a schema type already uses", async () => {
+    const doc = {
+      ...specWithSchemas({ CreateUserInput: { type: "object", properties: { name: { type: "string" } } } }),
+      paths: {
+        "/users": {
+          post: {
+            operationId: "createUser",
+            requestBody: {
+              content: { "application/json": { schema: { $ref: "#/components/schemas/CreateUserInput" } } },
+            },
+            responses: { "204": { description: "OK" } },
+          },
+        },
+      },
+    };
+    const result = convertOpenApiToZod(doc, { outputMode: "singleFile" });
+    expect(result.diagnostics.map((item) => item.code)).toContain("name.collision");
+    await typecheckGenerated(doc, {});
+  }, 30000);
+
+  it("keep client functions off the server's exported names in one file", async () => {
+    const doc = {
+      ...specWithSchemas({}),
+      paths: {
+        "/a": { post: { operationId: "reject", responses: { "204": { description: "OK" } } } },
+        "/b": { post: { operationId: "createServer", responses: { "204": { description: "OK" } } } },
+      },
+    };
+    await typecheckGenerated(doc, { includeClient: true, includeServer: true });
+  }, 30000);
+});
+
+describe("keywords beside a nullable $ref target", () => {
+  const doc = specWithSchemas({
+    Name: { type: ["string", "null"] },
+    Tags: { type: ["array", "null"], items: { type: "string" } },
+    Holder: {
+      type: "object",
+      properties: {
+        short: { $ref: "#/components/schemas/Name", maxLength: 3 },
+        tags: { $ref: "#/components/schemas/Tags", uniqueItems: true },
+      },
+    },
+  });
+
+  it("type-check", async () => {
+    await typecheckGenerated(doc, {});
+  }, 30000);
+
+  it("accept null and check the rest", async () => {
+    const { HolderSchema } = await importGenerated(doc);
+    expect(HolderSchema!.safeParse({ short: null, tags: null }).success).toBe(true);
+    expect(HolderSchema!.safeParse({ short: "abc", tags: ["a", "b"] }).success).toBe(true);
+    expect(HolderSchema!.safeParse({ short: "abcd" }).success).toBe(false);
+    expect(HolderSchema!.safeParse({ tags: ["a", "a"] }).success).toBe(false);
   });
 });

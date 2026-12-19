@@ -21,8 +21,10 @@ export const createItemOperation = {
 } as const;
 export type CreateItemRequest = typeof createItemOperation.request;
 export type CreateItemResponses = typeof createItemOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type CreateItemInput = NonNullable<z.output<typeof createItemOperation.request.body>>;
 
-export const readItemOperation = {
+export const readItemOperation = /* @__PURE__ */ (() => ({
   operationId: "readItem",
   method: "get",
   path: "/items/{itemId}",
@@ -42,6 +44,8 @@ export const readItemOperation = {
   responses: {
     "200": ItemResponseResponse,
   },
-} as const;
+} as const))();
 export type ReadItemRequest = typeof readItemOperation.request;
 export type ReadItemResponses = typeof readItemOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type ReadItemInput = z.output<typeof readItemOperation.request.params>;

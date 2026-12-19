@@ -36,12 +36,6 @@
     "path": "#/paths/~1missing~1{userId}/get/responses/200/content"
   },
   {
-    "level": "warning",
-    "code": "unsupported.links",
-    "message": "Response links are not supported.",
-    "path": "#/paths/~1missing~1{userId}/get/responses/200/links"
-  },
-  {
     "level": "error",
     "code": "invalid.responseStatus",
     "message": "Invalid response status \"20A\".",

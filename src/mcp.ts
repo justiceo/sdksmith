@@ -78,10 +78,8 @@ export function convertMcpFunctions(
 
 type BodyPlan = { kind: "none" } | { kind: "json"; contentType: string } | { kind: "omit" } | { kind: "skip" };
 
-// How a tool sends the request body. Tools send JSON, so they use the first configured `mediaTypes` entry that is JSON
-// (application/json or +json) and in the body's content, matching the schema the runtime picks; only configured types
-// get a body schema. Without one, an optional body is left out of the tool for methods other than POST/PUT/PATCH;
-// otherwise the operation gets no tool.
+// Tools send the first configured JSON media type the body offers. Without one, an optional body is left out,
+// except for POST/PUT/PATCH, which get no tool.
 function bodyPlan(
   entry: OperationEntry,
   documentObject: Record<string, unknown> | undefined,
@@ -176,10 +174,10 @@ function uniqueToolName(base: string, used: Set<string>, entry: OperationEntry, 
   return name;
 }
 
-// `x-mcp` decides whether an operation gets a tool, and can override its attributes:
-// - `true`/`false` at the root, on a path item, or on an operation; the most specific one wins (default: true).
-// - An object on an operation: `{ enabled?, name?, title?, description?, annotations? }`.
-// A root-level object is another tool's metadata (Redocly documents MCP servers with it), so it is ignored.
+/**
+ * `x-mcp`: a boolean at the root, path item or operation (the most specific wins), or on an operation
+ * `{ enabled?, name?, title?, description?, annotations? }`. A root-level object is Redocly's server metadata: ignored.
+ */
 function rootMcpEnabled(documentObject: Record<string, unknown> | undefined, shared: McpShared): boolean {
   const value = documentObject?.["x-mcp"];
   if (typeof value === "boolean") {
@@ -189,6 +187,23 @@ function rootMcpEnabled(documentObject: Record<string, unknown> | undefined, sha
     reportMcpExtension(shared, "#/x-mcp", "x-mcp at the root must be true or false.");
   }
   return true;
+}
+
+/** Whether x-mcp gives an operation a tool, without reporting malformed values (convertMcpFunctions reports them). */
+export function operationMcpEnabled(
+  documentObject: Record<string, unknown>,
+  pathItem: Record<string, unknown>,
+  operation: Record<string, unknown>,
+): boolean {
+  const root = documentObject["x-mcp"];
+  const pathValue = pathItem["x-mcp"];
+  const inherited = typeof pathValue === "boolean" ? pathValue : typeof root === "boolean" ? root : true;
+  const value = operation["x-mcp"];
+  if (typeof value === "boolean") {
+    return value;
+  }
+  const enabled = asRecord(value)?.enabled;
+  return typeof enabled === "boolean" ? enabled : inherited;
 }
 
 function mcpExtension(

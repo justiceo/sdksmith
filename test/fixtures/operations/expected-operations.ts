@@ -3,7 +3,7 @@
 import * as z from "zod";
 import { ErrorSchema, UserSchema } from "./schema";
 
-export const getUserOperation = {
+export const getUserOperation = /* @__PURE__ */ (() => ({
   operationId: "getUser",
   method: "get",
   path: "/users/{userId}",
@@ -41,11 +41,13 @@ export const getUserOperation = {
       },
     },
   },
-} as const;
+} as const))();
 export type GetUserRequest = typeof getUserOperation.request;
 export type GetUserResponses = typeof getUserOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type GetUserInput = z.output<typeof getUserOperation.request.params> & z.output<typeof getUserOperation.request.query>;
 
-export const updateUserOperation = {
+export const updateUserOperation = /* @__PURE__ */ (() => ({
   operationId: "updateUser",
   method: "post",
   path: "/users/{userId}",
@@ -61,6 +63,8 @@ export const updateUserOperation = {
       description: "Updated",
     },
   },
-} as const;
+} as const))();
 export type UpdateUserRequest = typeof updateUserOperation.request;
 export type UpdateUserResponses = typeof updateUserOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type UpdateUserInput = z.output<typeof updateUserOperation.request.params> & NonNullable<z.output<typeof updateUserOperation.request.body>>;

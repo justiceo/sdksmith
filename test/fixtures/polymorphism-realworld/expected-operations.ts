@@ -3,7 +3,7 @@
 import * as z from "zod";
 import { EventSchema } from "./schema";
 
-export const ingestEventOperation = {
+export const ingestEventOperation = /* @__PURE__ */ (() => ({
   operationId: "ingestEvent",
   method: "post",
   path: "/events",
@@ -15,6 +15,8 @@ export const ingestEventOperation = {
       description: "Accepted",
     },
   },
-} as const;
+} as const))();
 export type IngestEventRequest = typeof ingestEventOperation.request;
 export type IngestEventResponses = typeof ingestEventOperation.responses;
+/** Path parameters, query and body merged, as parsed. */
+export type IngestEventInput = Partial<NonNullable<z.output<typeof ingestEventOperation.request.body>>>;

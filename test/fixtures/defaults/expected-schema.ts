@@ -17,23 +17,23 @@ export const openApiMetadata = {
   openapi: "3.1.0",
 } as const;
 
-export const ConstValueSchema = z.literal("ready");
+export const ConstValueSchema = /* @__PURE__ */ (() => (z.literal("ready")))();
 export type ConstValue = z.infer<typeof ConstValueSchema>;
 
-export const EnumBadDefaultSchema = z.enum(["small", "medium", "large"]);
+export const EnumBadDefaultSchema = /* @__PURE__ */ (() => (z.enum(["small", "medium", "large"])))();
 export type EnumBadDefault = z.infer<typeof EnumBadDefaultSchema>;
 
-export const EnumDefaultSchema = z.enum(["small", "medium", "large"]).default("medium");
+export const EnumDefaultSchema = /* @__PURE__ */ (() => (z.enum(["small", "medium", "large"]).default("medium")))();
 export type EnumDefault = z.infer<typeof EnumDefaultSchema>;
 
-export const IntegerBadDefaultSchema = z.int();
+export const IntegerBadDefaultSchema = /* @__PURE__ */ (() => (z.int()))();
 export type IntegerBadDefault = z.infer<typeof IntegerBadDefaultSchema>;
 
-export const NullableDefaultSchema = z.string().nullable().default(null);
+export const NullableDefaultSchema = /* @__PURE__ */ (() => (z.string().nullable().default(null)))();
 export type NullableDefault = z.infer<typeof NullableDefaultSchema>;
 
-export const ObjectLiteralEnumSchema = z.custom((value) => __sdksmithStableJson(value) === "{\"kind\":\"fixed\"}");
+export const ObjectLiteralEnumSchema = /* @__PURE__ */ (() => (z.custom((value) => __sdksmithStableJson(value) === "{\"kind\":\"fixed\"}")))();
 export type ObjectLiteralEnum = z.infer<typeof ObjectLiteralEnumSchema>;
 
-export const StringWithDefaultSchema = z.string().default("active");
+export const StringWithDefaultSchema = /* @__PURE__ */ (() => (z.string().default("active")))();
 export type StringWithDefault = z.infer<typeof StringWithDefaultSchema>;
