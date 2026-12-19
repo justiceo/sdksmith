@@ -1,0 +1,52 @@
+import { literalObjectExpression, objectExpression, operationBaseName, pureExpression, uniqueName } from "./emit.js";
+// Single-file output shares one scope, so client functions can't take the runtime's exported names.
+const runtimeExportNames = ["createClient", "createServer", "accept", "skip", "reject", "serverToResponse"];
+export function convertClientFunctions(operations, shared) {
+    const suffix = shared.options.operationNameSuffix;
+    const validate = shared.options.clientValidation !== "none";
+    const usedNames = new Map(runtimeExportNames.map((name) => [name, 1]));
+    const entries = operations.entries.map((entry) => {
+        const { exportName } = entry;
+        const stripped = operationBaseName(exportName, suffix);
+        const base = stripped !== exportName ? stripped : `${stripped}Client`;
+        const fnName = uniqueName(base, usedNames, `client/${exportName}`, shared.diagnostics);
+        return { fnName, exportName, entry };
+    });
+    const lines = [];
+    for (const { fnName, exportName, entry } of entries) {
+        // Without validation, requests run from a schema-free copy; the types still come from the operation.
+        const runtimeOperation = validate ? exportName : `${fnName}Metadata`;
+        if (!validate) {
+            lines.push("");
+            lines.push(`const ${runtimeOperation} = ${pureExpression(`${clientMetadataExpression(entry)} as const`, shared.options)};`);
+        }
+        const operationType = `typeof ${exportName}`;
+        const returnType = `Promise<ClientReturn<C, ClientResponseData<${operationType}["responses"]>, ClientErrorData<${operationType}["responses"]>>>`;
+        lines.push("");
+        lines.push(`export async function ${fnName}<const C extends ClientConfig>(config: C, input: ClientOperationInput<${operationType}["request"]> = {}, options?: ClientOptions): ${returnType} {`);
+        lines.push(`  return clientCall(config, ${runtimeOperation}, input, options) as ${returnType};`);
+        lines.push("}");
+    }
+    lines.push("");
+    lines.push("export function createClient<const C extends ClientConfig>(config: C) {");
+    lines.push("  return {");
+    for (const { fnName, exportName } of entries) {
+        lines.push(`    ${fnName}: (input?: ClientOperationInput<typeof ${exportName}["request"]>, options?: ClientOptions) => ${fnName}(config, input, options),`);
+    }
+    lines.push("  };");
+    lines.push("}");
+    return { lines };
+}
+function clientMetadataExpression(entry) {
+    const properties = {
+        operationId: JSON.stringify(entry.operationId),
+        method: JSON.stringify(entry.method),
+        path: JSON.stringify(entry.pathKey),
+    };
+    if (entry.security.length > 0) {
+        properties.security = literalObjectExpression(entry.security, 0);
+    }
+    properties.request = entry.serialization ? `{ serialization: ${entry.serialization} }` : "{}";
+    properties.statuses = literalObjectExpression(entry.statuses, 0);
+    return objectExpression(properties, 0);
+}
