@@ -588,6 +588,41 @@ describe("generated MCP server (runtime)", () => {
     );
   });
 
+  it("puts a tool with x-mcp servers on those servers only, beside every tool without", async () => {
+    const ok = { responses: { "204": { description: "OK" } } };
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "Ext", version: "1.0.0" },
+      servers: [{ url: "https://api.example.test" }],
+      "x-mcp": false,
+      paths: {
+        "/a": { get: { operationId: "everywhere", "x-mcp": true, ...ok } },
+        // Naming servers opts in past the root's false.
+        "/b": { get: { operationId: "staffOnly", "x-mcp": { servers: ["staff"] }, ...ok } },
+        "/c": { get: { operationId: "staffAndOps", "x-mcp": { name: "c_tool", servers: ["staff", "ops"] }, ...ok } },
+        "/d": { get: { operationId: "hidden", ...ok } },
+      },
+    };
+    const names = async (config: Record<string, unknown>) => {
+      const server = await loadServerFrom(document, {}, config);
+      const tools = (await server.handle(rpc("tools/list")))?.result.tools as Json[];
+      return tools.map((tool) => tool.name);
+    };
+
+    expect(await names({})).toEqual(["everywhere"]);
+    expect(await names({ server: "mcp" })).toEqual(["everywhere"]);
+    expect(await names({ server: "staff" })).toEqual(["everywhere", "staffOnly", "c_tool"]);
+    expect(await names({ server: "ops" })).toEqual(["everywhere", "c_tool"]);
+    expect(await names({ server: "ops", tools: ["c_tool", "staffOnly"] })).toEqual(["c_tool"]);
+
+    const staff = await loadServerFrom(document, {}, { server: "staff" });
+    expect((await staff.handle(rpc("server/discover")))?.result._meta["io.modelcontextprotocol/serverInfo"].name).toBe(
+      "Ext (staff)",
+    );
+    expect((await staff.handle(rpc("tools/call", { name: "hidden", arguments: {} })))?.error?.code).toBe(-32602);
+    await expect(loadServerFrom(document, {}, { server: "nope" })).rejects.toThrow("no MCP server is named nope");
+  });
+
   it("merges cookie arguments into the operator's cookie header, operator values winning", async () => {
     const fetchMock = upstream([]);
     const server = await loadNotesServer(fetchMock, { Cookie: "session=operator" });
@@ -813,6 +848,86 @@ describe("generated MCP Workers entry point with MCP_AUTHORIZATION_SERVER (runti
       const rejected = await worker.default.fetch(post(call, { authorization: "Bearer revoked-token" }), env);
       expect(rejected.status).toBe(401);
       expect(rejected.headers.get("www-authenticate")).toBe(`${challenge}, error="invalid_token"`);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+describe("generated MCP Workers entry point with x-mcp servers (runtime)", () => {
+  const env = { MCP_AUTHORIZATION_SERVER: "https://auth.example.test" };
+  const ok = { security: [{ bearer: [] }], responses: { "204": { description: "OK" } } };
+  const document = {
+    openapi: "3.1.0",
+    info: { title: "Ext", version: "1.0.0" },
+    servers: [{ url: "https://api.example.test" }],
+    components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
+    paths: {
+      "/a": { get: { operationId: "everywhere", ...ok } },
+      "/b": { get: { operationId: "staffOnly", "x-mcp": { servers: ["staff"] }, ...ok } },
+    },
+  };
+  const worker = (async () => {
+    const result = convertOpenApiToZod(document, {
+      outputMode: "singleFile",
+      outputFileName: "schemas.mts",
+      includeMcpWorker: true,
+    });
+    const dir = await mkdtemp(join(process.cwd(), ".generated-mcp-"));
+    try {
+      for (const output of result.outputs) {
+        await writeFile(join(dir, output.path.replace(/\.ts$/, ".mts")), output.contents, "utf8");
+      }
+      return ((await import(pathToFileURL(join(dir, "mcp-worker.mts")).href)) as WorkerModule).default;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  })();
+  const at = (path: string, body: Json, headers: Record<string, string> = {}) => {
+    const request = post(body, headers);
+    return new Request(`https://mcp.example.test${path}`, request);
+  };
+
+  it("serves each server at /<name>, the default at /mcp, and nothing else", async () => {
+    const entry = await worker;
+    const list = async (path: string) => {
+      const response = await entry.fetch(at(path, rpc("tools/list"), { authorization: "Bearer t" }), env);
+      return response.status === 200
+        ? ((await response.json()) as Json).result.tools.map((tool: Json) => tool.name)
+        : response.status;
+    };
+    expect(await list("/mcp")).toEqual(["everywhere"]);
+    expect(await list("/staff")).toEqual(["everywhere", "staffOnly"]);
+    expect(await list("/ops")).toBe(404);
+    expect(await list("/")).toBe(404);
+    expect(await list("/staff/")).toBe(404);
+  });
+
+  it("names each server as its own protected resource, in its metadata and its challenge", async () => {
+    const entry = await worker;
+    const metadata = async (path: string) => {
+      const response = await entry.fetch(new Request(`https://mcp.example.test${path}`), env);
+      return response.status === 200 ? ((await response.json()) as Json).resource : response.status;
+    };
+    expect(await metadata("/.well-known/oauth-protected-resource")).toBe("https://mcp.example.test/mcp");
+    expect(await metadata("/.well-known/oauth-protected-resource/mcp")).toBe("https://mcp.example.test/mcp");
+    expect(await metadata("/.well-known/oauth-protected-resource/staff")).toBe("https://mcp.example.test/staff");
+    expect(await metadata("/.well-known/oauth-protected-resource/ops")).toBe(404);
+
+    const challenged = await entry.fetch(at("/staff", rpc("tools/list")), env);
+    expect(challenged.status).toBe(401);
+    expect(challenged.headers.get("www-authenticate")).toBe(
+      'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/staff"',
+    );
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = upstream({ message: "revoked" }, 401) as unknown as typeof fetch;
+    try {
+      const call = rpc("tools/call", { name: "staffOnly", arguments: {} });
+      const rejected = await entry.fetch(at("/staff", call, { authorization: "Bearer old" }), env);
+      expect(rejected.headers.get("www-authenticate")).toBe(
+        'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/staff", error="invalid_token"',
+      );
     } finally {
       globalThis.fetch = originalFetch;
     }

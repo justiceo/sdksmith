@@ -343,9 +343,16 @@ paths:
     delete:
       operationId: deleteUser
       x-mcp: false
+  /users/{userId}/suspension:
+    put:
+      operationId: suspendUser
+      x-mcp:
+        servers: [admin] # only on the "admin" server, served at /admin
 ```
 
-A boolean works at the root, on a path item, or on an operation, and the most specific one wins; without any, every operation gets a tool. The object form goes on operations, and its optional `enabled` acts like the boolean (without it, the operation inherits from its path or the root). An x-mcp `description` replaces the generated one exactly as written, and `name` also renames the operation in discovery mode and in the `tools` allowlist. A root `x-mcp` object is ignored, because Redocly uses that for documenting MCP servers; any other non-boolean root value is an error. Tool names stay unique: a clash gets a `_2`, `_3` suffix and a `name.collision` warning. Malformed values are reported as `invalid.mcpExtension` errors, and unknown keys as `unsupported.mcpExtension` warnings.
+A boolean works at the root, on a path item, or on an operation, and the most specific one wins; without any, every operation gets a tool. The object form goes on operations, and its optional `enabled` acts like the boolean (without it, the operation inherits from its path or the root).
+
+`servers` splits the tools into several MCP servers: an operation that lists names (1-63 lowercase letters, digits and `-`, starting with a letter) is a tool on those servers only, and every tool without `servers` is on every server. The server without a name is `mcp`, so `mcp` can't be listed; it has only the tools without `servers`, and a named server has those and its own. Listing servers opts the operation in, as `enabled: true` would, and can't be combined with `enabled: false`. `createMcpServer({ server: "admin" })` is the `admin` server (`mcpServers` lists every name), and reports itself as `<title> (admin)`. An x-mcp `description` replaces the generated one exactly as written, and `name` also renames the operation in discovery mode and in the `tools` allowlist. A root `x-mcp` object is ignored, because Redocly uses that for documenting MCP servers; any other non-boolean root value is an error. Tool names stay unique: a clash gets a `_2`, `_3` suffix and a `name.collision` warning. Malformed values are reported as `invalid.mcpExtension` errors, and unknown keys as `unsupported.mcpExtension` warnings.
 
 By default the server lists one tool per operation, and every tool's schema goes into the model's context. For an API with hundreds of operations, that is hundreds of kilobytes before the model does anything. For large APIs, `mode: "discovery"` lists three tools instead and lets the model find what it needs:
 
@@ -355,7 +362,7 @@ By default the server lists one tool per operation, and every tool's schema goes
 
 The `tools` allowlist applies in both modes. Discovery mode also sends default `instructions` in `server/discover` that explain the three tools, unless you pass your own.
 
-Pass `includeMcpWorker: true` (or `--include-mcp-worker`) to also emit `api/mcp-worker.ts`, a Cloudflare Workers entry point that serves the MCP server at `/mcp`. It reads these bindings:
+Pass `includeMcpWorker: true` (or `--include-mcp-worker`) to also emit `api/mcp-worker.ts`, a Cloudflare Workers entry point that serves the MCP server at `/mcp`, and each server an `x-mcp` `servers` list names at `/<name>`. It reads these bindings:
 
 | Binding | Purpose |
 | --- | --- |
@@ -381,7 +388,7 @@ npx wrangler deploy
 claude mcp add --transport http my-api https://my-api-mcp.<account>.workers.dev/mcp --header "Authorization: Bearer <MCP_AUTH_TOKEN>"
 ```
 
-With `MCP_AUTHORIZATION_SERVER` set, the worker is an OAuth protected resource (RFC 9728) for an authorization server you run: it serves `/.well-known/oauth-protected-resource` (and `…/mcp`) naming that issuer, answers a request without a bearer token with `401` and `WWW-Authenticate: Bearer resource_metadata="…"`, and forwards the caller's token. When the API answers `401` to a tool call, the worker answers `401` with `error="invalid_token"` instead of a tool error, so the client signs in again. The authorization server must issue tokens the API accepts; the worker validates none itself. It forwards only the caller's own token, so it answers `500` if `API_TOKEN` or `MCP_AUTH_TOKEN` is also set.
+With `MCP_AUTHORIZATION_SERVER` set, the worker is an OAuth protected resource (RFC 9728) for an authorization server you run: it serves `/.well-known/oauth-protected-resource` (and `…/mcp`, and `…/<name>` for each named server, each naming its own path as the resource) naming that issuer, answers a request without a bearer token with `401` and `WWW-Authenticate: Bearer resource_metadata="…"`, and forwards the caller's token. When the API answers `401` to a tool call, the worker answers `401` with `error="invalid_token"` instead of a tool error, so the client signs in again. The authorization server must issue tokens the API accepts; the worker validates none itself. It forwards only the caller's own token, so it answers `500` if `API_TOKEN` or `MCP_AUTH_TOKEN` is also set.
 
 ### An authorization server for MCP clients
 

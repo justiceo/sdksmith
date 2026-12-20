@@ -19,6 +19,7 @@ export function convertMcpFunctions(
   const exportNames: string[] = [];
   const rootEnabled = rootMcpEnabled(documentObject, shared);
   const checkedPaths = new Set<string>();
+  const servers = new Set<string>();
   for (const entry of operations.entries) {
     const extension = mcpExtension(entry, rootEnabled, shared, checkedPaths);
     if (!extension.enabled) {
@@ -48,7 +49,11 @@ export function convertMcpFunctions(
     const name = uniqueToolName(base, usedNames, entry, shared);
     tools[name] = toolExpression(entry, body, extension);
     exportNames.push(entry.exportName);
+    for (const server of extension.servers ?? []) {
+      servers.add(server);
+    }
   }
+  const serverNames = [mcpDefaultServer, ...[...servers].sort()];
 
   const info = asRecord(documentObject?.info);
   const serverInfo = {
@@ -69,8 +74,13 @@ export function convertMcpFunctions(
       "",
       `export const mcpDefaultBaseUrl: string | undefined = ${baseUrl === undefined ? "undefined" : jsonLiteral(baseUrl)};`,
       "",
-      "export function createMcpServer(config: McpServerConfig<McpToolName> = {}): McpServer {",
-      "  return mcpCreate(mcpTools, { serverInfo: mcpServerInfo, baseUrl: mcpDefaultBaseUrl }, config);",
+      `/** The MCP servers: "${mcpDefaultServer}" and each name in an x-mcp \`servers\` list. The worker serves each at /<name>. */`,
+      `export const mcpServers = [${serverNames.map((server) => jsonLiteral(server)).join(", ")}] as const;`,
+      "",
+      "export type McpServerName = (typeof mcpServers)[number];",
+      "",
+      "export function createMcpServer(config: McpServerConfig<McpToolName> & { server?: McpServerName } = {}): McpServer {",
+      "  return mcpCreate(mcpTools, { serverInfo: mcpServerInfo, baseUrl: mcpDefaultBaseUrl, servers: mcpServers }, config);",
       "}",
     ],
   };
@@ -131,18 +141,26 @@ function toolExpression(entry: OperationEntry, body: BodyPlan, extension: McpExt
   if (body.kind === "omit") {
     properties.omitBody = "true";
   }
+  if (extension.servers !== undefined) {
+    properties.servers = `[${extension.servers.map((server) => jsonLiteral(server)).join(", ")}]`;
+  }
   properties.annotations = objectExpression({ ...annotations(entry.method), ...extension.annotations }, 0);
   return objectExpression(properties, 0);
 }
 
 const mcpHintNames = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const;
 const mcpToolNamePattern = /^[A-Za-z0-9_.-]{1,128}$/;
+// The server every tool without x-mcp `servers` is on, served at /mcp; a named server is served at /<name>.
+const mcpDefaultServer = "mcp";
+const mcpServerNamePattern = /^[a-z][a-z0-9-]{0,62}$/;
 
 interface McpExtension {
   enabled: boolean;
   name?: string;
   title?: string;
   description?: string;
+  /** The named servers the tool is on, and only those; without it, the tool is on every server. */
+  servers?: string[];
   annotations: Record<string, string>;
 }
 
@@ -176,7 +194,8 @@ function uniqueToolName(base: string, used: Set<string>, entry: OperationEntry, 
 
 /**
  * `x-mcp`: a boolean at the root, path item or operation (the most specific wins), or on an operation
- * `{ enabled?, name?, title?, description?, annotations? }`. A root-level object is Redocly's server metadata: ignored.
+ * `{ enabled?, name?, title?, description?, servers?, annotations? }`. A root-level object is Redocly's server
+ * metadata: ignored.
  */
 function rootMcpEnabled(documentObject: Record<string, unknown> | undefined, shared: McpShared): boolean {
   const value = documentObject?.["x-mcp"];
@@ -202,8 +221,12 @@ export function operationMcpEnabled(
   if (typeof value === "boolean") {
     return value;
   }
-  const enabled = asRecord(value)?.enabled;
-  return typeof enabled === "boolean" ? enabled : inherited;
+  const object = asRecord(value);
+  if (typeof object?.enabled === "boolean") {
+    return object.enabled;
+  }
+  // Naming servers opts the operation in, like enabled: true.
+  return Array.isArray(object?.servers) && object.servers.length > 0 ? true : inherited;
 }
 
 function mcpExtension(
@@ -272,6 +295,9 @@ function mcpOverrides(
           reportMcpExtension(shared, path, `x-mcp.${key} must be a non-empty string.`);
         }
         break;
+      case "servers":
+        extension.servers = mcpServerList(field, path, shared);
+        break;
       case "annotations":
         extension.annotations = mcpAnnotationOverrides(field, path, shared);
         break;
@@ -279,14 +305,40 @@ function mcpOverrides(
         shared.diagnostics.push(
           diagnostic(
             "unsupported.mcpExtension",
-            `Unknown x-mcp key "${key}"; supported keys are enabled, name, title, description and annotations.`,
+            `Unknown x-mcp key "${key}"; supported keys are enabled, name, title, description, servers and annotations.`,
             path,
             shared.options,
           ),
         );
     }
   }
+  if (extension.servers !== undefined) {
+    if (object.enabled === false) {
+      reportMcpExtension(shared, `${pointer}/servers`, "x-mcp.servers can't be used with enabled: false.");
+      extension.servers = undefined;
+    } else {
+      extension.enabled = true;
+    }
+  }
   return extension;
+}
+
+function mcpServerList(value: unknown, path: string, shared: McpShared): string[] | undefined {
+  const valid =
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((server) => typeof server === "string" && mcpServerNamePattern.test(server)) &&
+    new Set(value).size === value.length &&
+    !value.includes(mcpDefaultServer);
+  if (!valid) {
+    reportMcpExtension(
+      shared,
+      path,
+      `x-mcp.servers must be a non-empty list of distinct names of 1-63 lowercase letters, digits and -, starting with a letter, and not "${mcpDefaultServer}", which every tool without servers is on.`,
+    );
+    return undefined;
+  }
+  return value as string[];
 }
 
 function mcpAnnotationOverrides(value: unknown, path: string, shared: McpShared): Record<string, string> {
@@ -346,10 +398,11 @@ function defaultBaseUrl(documentObject: Record<string, unknown> | undefined): st
 
 export function mcpWorkerLines(mcpModule: string): string[] {
   return [
-    `import { createMcpServer } from "${mcpModule}";`,
+    `import { createMcpServer, mcpServers, type McpServerName } from "${mcpModule}";`,
     "",
-    "// Cloudflare Workers entry point serving MCP (Streamable HTTP) at /mcp. Set API_BASE_URL as a var and",
-    "// secrets with `wrangler secret put`. Also runs on any runtime with a fetch-style default export (Bun, Deno).",
+    "// Cloudflare Workers entry point serving each MCP server (Streamable HTTP) at /<name>: /mcp, and one per x-mcp",
+    "// `servers` name. Set API_BASE_URL as a var and secrets with `wrangler secret put`. Also runs on any runtime with",
+    "// a fetch-style default export (Bun, Deno).",
     "export interface Env {",
     "  /** Upstream API base URL; defaults to the document's first absolute server URL. */",
     "  API_BASE_URL?: string;",
@@ -367,9 +420,17 @@ export function mcpWorkerLines(mcpModule: string): string[] {
     "",
     'const mcpResourceMetadataPath = "/.well-known/oauth-protected-resource";',
     "",
-    "function mcpOAuthChallenge(request: Request, allowedOrigins: string[] | undefined, error?: string): Response {",
+    "/** The server a path names: /<name>, or for its protected-resource metadata, the well-known path with /<name> (bare: mcp). */",
+    "function mcpServerAt(pathname: string, prefix: string): McpServerName | undefined {",
+    '  if (prefix && pathname === prefix) return "mcp";',
+    "  if (!pathname.startsWith(`${prefix}/`)) return undefined;",
+    "  const name = pathname.slice(prefix.length + 1);",
+    "  return (mcpServers as readonly string[]).includes(name) ? (name as McpServerName) : undefined;",
+    "}",
+    "",
+    "function mcpOAuthChallenge(request: Request, server: McpServerName, allowedOrigins: string[] | undefined, error?: string): Response {",
     "  const url = new URL(request.url);",
-    '  const params = [`resource_metadata="${url.origin}${mcpResourceMetadataPath}/mcp"`, ...(error ? [`error="${error}"`] : [])];',
+    '  const params = [`resource_metadata="${url.origin}${mcpResourceMetadataPath}/${server}"`, ...(error ? [`error="${error}"`] : [])];',
     '  const headers: Record<string, string> = { "www-authenticate": `Bearer ${params.join(", ")}` };',
     '  const origin = request.headers.get("origin");',
     "  if (origin && allowedOrigins?.includes(origin)) {",
@@ -389,14 +450,17 @@ export function mcpWorkerLines(mcpModule: string): string[] {
     "  async fetch(request: Request, env: Env): Promise<Response> {",
     "    const url = new URL(request.url);",
     "    const issuer = env.MCP_AUTHORIZATION_SERVER || undefined;",
-    "    if (issuer && (url.pathname === mcpResourceMetadataPath || url.pathname === `${mcpResourceMetadataPath}/mcp`)) {",
-    '      const metadata = { resource: `${url.origin}/mcp`, authorization_servers: [issuer], bearer_methods_supported: ["header"] };',
+    "    const described = issuer ? mcpServerAt(url.pathname, mcpResourceMetadataPath) : undefined;",
+    "    if (described) {",
+    '      const metadata = { resource: `${url.origin}/${described}`, authorization_servers: [issuer], bearer_methods_supported: ["header"] };',
     '      const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };',
     '      if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });',
     "      return Response.json(metadata, { headers: cors });",
     "    }",
-    '    if (url.pathname !== "/mcp") return new Response("Not found", { status: 404 });',
+    '    const server = mcpServerAt(url.pathname, "");',
+    '    if (!server) return new Response("Not found", { status: 404 });',
     "    const options = {",
+    "      server,",
     "      baseUrl: env.API_BASE_URL || undefined,",
     '      allowedOrigins: env.MCP_ALLOWED_ORIGINS?.split(",").map((origin) => origin.trim()).filter(Boolean),',
     '      mode: env.MCP_TOOL_MODE === "discovery" ? ("discovery" as const) : ("tools" as const),',
@@ -416,7 +480,7 @@ export function mcpWorkerLines(mcpModule: string): string[] {
     "    }",
     "    const bearerToken = env.API_TOKEN || (env.MCP_AUTH_TOKEN ? undefined : callerToken);",
     "    if (!issuer) return createMcpServer({ ...options, bearerToken }).fetch(request);",
-    "    if (!callerToken) return mcpOAuthChallenge(request, options.allowedOrigins);",
+    "    if (!callerToken) return mcpOAuthChallenge(request, server, options.allowedOrigins);",
     "    // A token the API rejects answers 401 over HTTP, not as a tool error, so the client signs in again.",
     "    let rejected = false;",
     "    const upstreamFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {",
@@ -425,7 +489,7 @@ export function mcpWorkerLines(mcpModule: string): string[] {
     "      return response;",
     "    }) as typeof fetch;",
     "    const response = await createMcpServer({ ...options, bearerToken: callerToken, fetch: upstreamFetch }).fetch(request);",
-    '    return rejected ? mcpOAuthChallenge(request, options.allowedOrigins, "invalid_token") : response;',
+    '    return rejected ? mcpOAuthChallenge(request, server, options.allowedOrigins, "invalid_token") : response;',
     "  },",
     "};",
   ];

@@ -128,7 +128,7 @@ describe("fixture conversion", () => {
       outputFileName: "gen/api.ts",
       includeMcpWorker: true,
     }).outputs[1].contents;
-    expect(worker).toContain('import { createMcpServer } from "./api";');
+    expect(worker).toContain('import { createMcpServer, mcpServers, type McpServerName } from "./api";');
   });
 
   it("skips MCP tools for mutations whose body has no JSON media type", async () => {
@@ -188,6 +188,50 @@ describe("fixture conversion", () => {
       ["error", "invalid.mcpExtension", "#/paths/~1a/get/x-mcp/annotations/fooHint"],
       ["warning", "unsupported.mcpExtension", "#/paths/~1a/get/x-mcp/color"],
       ["error", "invalid.mcpExtension", "#/paths/~1a/post/x-mcp"],
+    ]);
+  });
+
+  it("reports malformed x-mcp servers, and lists each named server once", async () => {
+    const operation = (operationId: string, mcp: unknown) => ({
+      operationId,
+      "x-mcp": mcp,
+      responses: { "204": { description: "OK" } },
+    });
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "Ext", version: "1.0.0" },
+      paths: {
+        "/a": {
+          get: operation("named", { servers: ["staff", "ops"] }),
+          put: operation("again", { servers: ["staff"] }),
+          post: operation("empty", { servers: [] }),
+          delete: operation("reserved", { servers: ["mcp"] }),
+          patch: operation("offAndNamed", { enabled: false, servers: ["staff"] }),
+        },
+        "/b": {
+          get: operation("upper", { servers: ["Staff"] }),
+          put: operation("repeated", { servers: ["ops", "ops"] }),
+          post: operation("notList", { servers: "staff" }),
+        },
+      },
+    };
+
+    const result = convertOpenApiToZod(document, { includeMcp: true });
+
+    const mcp = result.outputs.find((output) => output.path === "api/mcp.ts")?.contents ?? "";
+    expect(mcp).toContain('export const mcpServers = ["mcp", "ops", "staff"] as const;');
+    expect(mcp).toContain('servers: ["staff", "ops"]');
+    expect(mcp).not.toContain("offAndNamed: {");
+    const reported = result.diagnostics
+      .filter((item) => item.code.endsWith("mcpExtension"))
+      .map((item) => [item.level, item.code, item.path]);
+    expect(reported).toEqual([
+      ["error", "invalid.mcpExtension", "#/paths/~1a/post/x-mcp/servers"],
+      ["error", "invalid.mcpExtension", "#/paths/~1a/delete/x-mcp/servers"],
+      ["error", "invalid.mcpExtension", "#/paths/~1a/patch/x-mcp/servers"],
+      ["error", "invalid.mcpExtension", "#/paths/~1b/get/x-mcp/servers"],
+      ["error", "invalid.mcpExtension", "#/paths/~1b/put/x-mcp/servers"],
+      ["error", "invalid.mcpExtension", "#/paths/~1b/post/x-mcp/servers"],
     ]);
   });
 
@@ -252,7 +296,7 @@ describe("fixture conversion", () => {
       ]);
       expect(await readFile(join(dir, "api", "mcp.ts"), "utf8")).toContain("export function createMcpServer(");
       expect(await readFile(join(dir, "api", "mcp-worker.ts"), "utf8")).toContain(
-        'import { createMcpServer } from "./mcp";',
+        'import { createMcpServer, mcpServers, type McpServerName } from "./mcp";',
       );
     } finally {
       await rm(dir, { recursive: true, force: true });
