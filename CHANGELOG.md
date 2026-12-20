@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
+## 0.8.0
+
+Added:
+
+- MCP: several servers from one document. An operation's `x-mcp` object takes `servers`, a list of names; its tool is on those servers only, and every tool without `servers` is on every server, including the default one, `mcp`. Naming servers opts the operation in, as `enabled: true` would. `createMcpServer({ server })` picks one (`mcpServers` lists them), and a named server reports itself as `<title> (<name>)`. The Workers entry serves each server at `/<name>` (the default stays at `/mcp`), with its protected-resource metadata at `/.well-known/oauth-protected-resource/<name>` and its own `WWW-Authenticate` challenge. Regenerate committed MCP output: `mcpCreate` now takes the server list.
+
 ## 0.7.0
 
 Breaking:

@@ -13,6 +13,8 @@ export type McpToolDefinition = {
   contentType?: string;
   /** The optional body has no JSON media type, so the tool leaves it out. */
   omitBody?: boolean;
+  /** The named servers the tool is on, and only those (x-mcp `servers`); without it, every server. */
+  servers?: readonly string[];
 };
 export type McpListedTool = {
   name: string;
@@ -29,6 +31,8 @@ export type McpServerConfig<Name extends string = string> = Omit<ClientConfig, "
   baseUrl?: string;
   /** Expose only these operations (default: every operation). */
   tools?: readonly Name[];
+  /** Which server to be: "mcp" (default) has every tool without x-mcp `servers`; a named one adds its own. */
+  server?: string;
   /**
    * "tools" (default) lists one tool per operation. "discovery" lists three meta-tools instead
    * (search_operations, describe_operation, call_operation), which keeps large APIs out of the model's context.
@@ -509,20 +513,23 @@ function mcpLegacyHeaderMismatch(request: Request, message: Record<string, unkno
 
 export function mcpCreate<Tools extends Record<string, McpToolDefinition>>(
   tools: Tools,
-  defaults: { serverInfo: McpImplementation; baseUrl?: string },
+  defaults: { serverInfo: McpImplementation; baseUrl?: string; servers: readonly string[] },
   config: McpServerConfig<Extract<keyof Tools, string>>,
 ): McpServer {
   const baseUrl = config.baseUrl ?? defaults.baseUrl;
   if (!baseUrl) throw new Error("createMcpServer: baseUrl is required because the document declares no absolute server URL.");
-  const { tools: allowlist, mode = "tools", serverInfo, instructions, allowedOrigins, cacheTtlMs, ...rest } = config;
+  const { tools: allowlist, server = "mcp", mode = "tools", serverInfo, instructions, allowedOrigins, cacheTtlMs, ...rest } = config;
+  if (!defaults.servers.includes(server)) throw new Error(`createMcpServer: no MCP server is named ${server}.`);
   const clientConfig: ClientConfig = { ...rest, baseUrl };
   const discovery = mode === "discovery";
   // The tool list is the same for every caller, so shared caches may keep it.
   const cache = { ttlMs: typeof cacheTtlMs === "number" && cacheTtlMs >= 0 ? Math.floor(cacheTtlMs) : 300_000, cacheScope: "public" };
-  const resultMeta = { [mcpMetaServerInfo]: { ...defaults.serverInfo, ...serverInfo } };
+  const identity = server === "mcp" ? defaults.serverInfo : { ...defaults.serverInfo, name: `${defaults.serverInfo.name} (${server})` };
+  const resultMeta = { [mcpMetaServerInfo]: { ...identity, ...serverInfo } };
   const serverInstructions = instructions ?? (discovery ? mcpDiscoveryInstructions : undefined);
   const enabled = new Map<string, McpToolDefinition>();
   for (const [name, tool] of Object.entries(tools)) {
+    if (tool.servers && !tool.servers.includes(server)) continue;
     if (!allowlist || allowlist.includes(name as Extract<keyof Tools, string>)) enabled.set(name, tool);
   }
   let listed: McpListedTool[] | undefined;
@@ -561,7 +568,7 @@ export function mcpCreate<Tools extends Record<string, McpToolDefinition>>(
         return legacyResult(id, {
           protocolVersion,
           capabilities: { tools: {} },
-          serverInfo: { ...defaults.serverInfo, ...serverInfo },
+          serverInfo: { ...identity, ...serverInfo },
           ...(serverInstructions === undefined ? {} : { instructions: serverInstructions }),
         });
       }
@@ -809,6 +816,11 @@ export const mcpServerInfo: McpImplementation = {
 
 export const mcpDefaultBaseUrl: string | undefined = "https://petstore3.swagger.io/api/v3";
 
-export function createMcpServer(config: McpServerConfig<McpToolName> = {}): McpServer {
-  return mcpCreate(mcpTools, { serverInfo: mcpServerInfo, baseUrl: mcpDefaultBaseUrl }, config);
+/** The MCP servers: "mcp" and each name in an x-mcp `servers` list. The worker serves each at /<name>. */
+export const mcpServers = ["mcp"] as const;
+
+export type McpServerName = (typeof mcpServers)[number];
+
+export function createMcpServer(config: McpServerConfig<McpToolName> & { server?: McpServerName } = {}): McpServer {
+  return mcpCreate(mcpTools, { serverInfo: mcpServerInfo, baseUrl: mcpDefaultBaseUrl, servers: mcpServers }, config);
 }
