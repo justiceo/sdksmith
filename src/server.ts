@@ -30,7 +30,9 @@ export function convertServerFunctions(
     // Export names are already unique and sanitized, and they share the suffix, so stripping it keeps them unique.
     const routeName = operationBaseName(entry.exportName, suffix);
     operationProperties[routeName] = entry.exportName;
-    const examples = operationExamples(entry, shared);
+    const examples = shared.options.includeServerExamples
+      ? operationExamples(entry, shared)
+      : { request: {}, responses: {} };
     exampleProperties[routeName] = objectExpression(
       {
         request: literalObjectExpression(examples.request, 0),
@@ -72,8 +74,15 @@ export function convertServerFunctions(
       "",
       `export const serverOperations = ${objectExpression(operationProperties, 0)};`,
       "",
-      "/** Example requests/responses per operation (explicit OpenAPI examples, otherwise synthesized from the schema). */",
-      `export const serverExamples = ${objectExpression(exampleProperties, 0)};`,
+      ...(shared.options.includeServerExamples
+        ? [
+            "/** Example requests/responses per operation (explicit OpenAPI examples, otherwise synthesized from the schema). */",
+            `export const serverExamples = ${objectExpression(exampleProperties, 0)};`,
+          ]
+        : [
+            "/** Left out of this build (includeServerExamples: false): inject() sends only what it is given, and mock answers 501. */",
+            "export const serverExamples: Record<string, ServerExample> = {};",
+          ]),
       "",
       "/** Where each security scheme's credential is found. */",
       `export const serverSecuritySchemes: Record<string, ServerSecurityScheme> = ${objectExpression(schemeProperties, 0)};`,

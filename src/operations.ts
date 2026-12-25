@@ -182,8 +182,8 @@ export function convertOperations(
           ? exportName.slice(0, -shared.options.operationNameSuffix.length)
           : exportName;
         const typePrefix = typeBase.charAt(0).toUpperCase() + typeBase.slice(1);
-        lines.push(`export type ${typePrefix}Request = typeof ${exportName}.request;`);
-        lines.push(`export type ${typePrefix}Responses = typeof ${exportName}.responses;`);
+        lines.push(`export type ${aliasName(typePrefix, "Request", shared)} = typeof ${exportName}.request;`);
+        lines.push(`export type ${aliasName(typePrefix, "Responses", shared)} = typeof ${exportName}.responses;`);
         const inputTypeName = uniqueName(
           `${typePrefix}Input`,
           usedTypeNames,
@@ -196,6 +196,19 @@ export function convertOperations(
     }
   }
   return { lines, exportNames, entries };
+}
+
+/**
+ * In one file, an operation's alias shares its scope with the component types, and a component is often named like
+ * it (`cartSync` taking a `CartSyncRequest`). The component keeps the plain name, since it is the one people import.
+ */
+function aliasName(typePrefix: string, suffix: "Request" | "Responses", shared: SharedContext): string {
+  const name = `${typePrefix}${suffix}`;
+  const taken =
+    shared.options.outputMode === "singleFile" &&
+    shared.options.includeInferredTypes &&
+    [...shared.names.typeNames.values()].includes(name);
+  return taken ? `${typePrefix}Operation${suffix}` : name;
 }
 
 function parameterNames(parameters: ConvertedParameter[], location: ConvertedParameter["location"]): string[] {

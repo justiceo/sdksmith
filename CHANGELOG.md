@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
+## 0.9.0
+
+Breaking:
+
+- Single-file output no longer declares a type twice when a component is named like an operation's request alias; the alias becomes `<Operation>OperationRequest`.
+- Fix: path, query, header and cookie values are read as the type their schema declares. Before, any text that looked like a number or boolean became one, so `?q=123` failed a string parameter, and a single value failed an array parameter. Numeric path parameters now work. Regenerate committed output.
+- Server: `onError` gets the hook context (`app`, `operation`, the request) instead of the operation, and also gets errors thrown by the context factory before a route matched. `formatError` gets the same context as its second argument.
+- Fix: a parameter with a default is no longer typed as possibly `undefined`.
+
+Added:
+
+- Server: `onMatch`, between matching and authentication; `bodyBytes` beside `rawBody`; and `fetch(request, bindings)`, which passes the host's bindings to the `context` factory.
+- `includeServerExamples: false` (`--no-server-examples`) leaves the example requests and responses out of the server.
+- A directory as `--input`, joined into one document, and `--bundle` to write it as JSON (`joinOpenApiDocuments`, `JoinError`).
+- `sdksmith.config.*` files and `defineConfig`; `--config` names one, `--no-config` ignores it.
+- `sdksmith lint`, with configurable and custom rules (`lintOpenApiDocument`).
+- `sdksmith diff`, which fails on breaking changes (`diffOpenApiDocuments`).
+
 ## 0.8.0
 
 Added:

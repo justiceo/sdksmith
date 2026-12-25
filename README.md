@@ -33,8 +33,8 @@ npx sdksmith --input openapi.json --output src/generated --single-file --output-
 Useful flags:
 
 ```text
---input <path>              OpenAPI YAML or JSON file. Required.
---output <dir>              Directory for generated files. Required.
+--input <path>              OpenAPI YAML or JSON file, or a directory of them. Required, here or in a config file.
+--output <dir>              Directory for generated files. Required, here or in a config file, unless --bundle is all you want.
 --output-file <name>        Generated file name for --single-file. Default: schemas.ts.
 --name-prefix <value>       Prefix for component schema exports.
 --name-suffix <value>       Suffix for component schema exports. Default: Schema.
@@ -73,6 +73,46 @@ Diagnostics are printed to stderr as:
 ```
 
 The CLI exits non-zero when conversion emits errors, or when `--fail-on-warning` is used and warnings are emitted.
+
+## A Directory as Input
+
+`--input` also takes a directory. Every `.yaml`, `.yml` and `.json` file directly inside it is joined into one document, files starting with `_` first. Paths and components merge, and `#/components/...` references resolve across files. An operation may be defined only once, and a component twice only if both are the same; otherwise the error names both files.
+
+```sh
+npx sdksmith --input api --output src/generated --bundle openapi.json
+```
+
+`--bundle` writes the joined document as JSON, for consumers that want one file.
+
+## Config File
+
+`sdksmith.config.{ts,mts,js,mjs,json}` in the working directory (or `--config <path>`) holds the same options in camel case. Flags override it. A TypeScript config needs Bun or Node 22.18+.
+
+```ts
+import { defineConfig } from "sdksmith";
+
+export default defineConfig({
+  input: "api",
+  output: "src/generated",
+  bundle: "openapi.json",
+  includeServer: true,
+  lint: { operationId: { prefix: "file" }, tag: "file", summary: true, security: { explicit: true } },
+});
+```
+
+## Lint
+
+`sdksmith lint` checks the document against the rules in the config's `lint` key and exits 1 if any are broken. Every rule is off until configured: `operationId`, `tag`, `summary`, `security`, `responses`, `requestBody`, `inputNames`, `keywords`, `extensions`, `paths`, and `custom` for rules written as functions.
+
+## Diff
+
+`sdksmith diff` compares the document with an earlier one and exits 1 on a breaking change:
+
+```sh
+git show origin/main:openapi.json | npx sdksmith diff --base - --input api
+```
+
+`--all` lists compatible changes too. `--allow <code>[@<pointer>]` accepts a breaking change deliberately. Schemas are compared by structure, so renaming a component is not a change.
 
 ## Library API
 
@@ -269,7 +309,7 @@ const server = createServer({
   security,
   handlers,
   refine: { createOrder: (schema) => schema.superRefine(checkTotals) }, // rules the spec can't state
-  formatError: (error) => ({ message: error.message, code: error.code }), // the server's own 4xx/5xx bodies
+  formatError: (error, context) => ({ message: error.message, code: error.code }), // the server's own 4xx/5xx bodies
   validateResponses: "report", // or "error" (true): check replies; serve passing ones as parsed
   onResponseIssues: (issues, { operation }) => log.warn("contract_violation", operation?.operationId, issues),
 });
@@ -288,7 +328,7 @@ Without `security` or `handlers`, nothing is enforced, as before; `route.<operat
 
 ### Handler types and test helpers
 
-Handler inputs, return values, and `reply()`/raw reply statuses are all inferred from the operation, so returning a body that doesn't match the response schema is a type error. Requests that match no route answer `404`, and requests that fail validation (or have an unparseable body) answer `400` with the Zod issues. A thrown handler error becomes a `500`, or whatever `onError(error, operation)` returns. `createServer({ validateResponses: true })` also checks each reply against its response schema at runtime and turns mismatches into `500`s, which is useful in development and tests; a reply that passes is served as parsed, so undeclared fields are dropped.
+Handler inputs, return values, and `reply()`/raw reply statuses are all inferred from the operation, so returning a body that doesn't match the response schema is a type error. Requests that match no route answer `404`, and requests that fail validation (or have an unparseable body) answer `400` with the Zod issues. A thrown handler error becomes a `500`, or whatever `onError(error, context)` returns; it also gets errors thrown by hooks, verifiers and the context factory. `createServer({ validateResponses: true })` also checks each reply against its response schema at runtime and turns mismatches into `500`s, which is useful in development and tests; a reply that passes is served as parsed, so undeclared fields are dropped.
 
 For tests, the stub ships with example data and helpers:
 

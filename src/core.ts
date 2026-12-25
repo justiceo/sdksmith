@@ -12,6 +12,8 @@ export interface ConvertOpenApiToZodOptions {
   includeRouteMap?: boolean;
   includeClient?: boolean;
   includeServer?: boolean;
+  /** With includeServer: emit an example request and response per operation, for inject() and mock. Default true. */
+  includeServerExamples?: boolean;
   includeMcp?: boolean;
   includeMcpWorker?: boolean;
   /** Emit api/mcp-oauth.ts, an OAuth 2.1 authorization server for MCP clients (claude.ai, ChatGPT, Gemini). */
@@ -114,6 +116,7 @@ export function resolveOptions(options: ConvertOpenApiToZodOptions): ResolvedOpt
     includeRouteMap: options.includeRouteMap ?? true,
     includeClient: options.includeClient ?? false,
     includeServer: options.includeServer ?? false,
+    includeServerExamples: options.includeServerExamples ?? true,
     includeMcp: options.includeMcp ?? false,
     includeMcpWorker: options.includeMcpWorker ?? false,
     includeMcpOauth: options.includeMcpOauth ?? false,

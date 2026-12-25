@@ -15,7 +15,7 @@ import {
   uniqueName,
   zodObjectExpression,
 } from "./emit.js";
-import { convertSchema } from "./schema.js";
+import { convertSchema, schemaHasDefault } from "./schema.js";
 
 export function metadataExpression(
   documentObject: Record<string, unknown> | undefined,
@@ -264,7 +264,8 @@ export function convertParameter(parameter: unknown, path: string, shared: Share
       diagnostic("invalid.pathParameter", "Path parameters must be required.", `${path}/required`, shared.options),
     );
   }
-  if (!required) {
+  // As for object properties: a default fills the value in, so the handler never sees it missing.
+  if (!required && !schemaHasDefault(object.schema, schemaContext(shared, `${path}/schema`))) {
     schema += ".optional()";
   }
   const key = rawIn === "header" ? rawName.toLowerCase() : rawName;

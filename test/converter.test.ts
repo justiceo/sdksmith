@@ -1560,6 +1560,22 @@ describe("descriptions", () => {
   });
 });
 
+it("leaves a parameter optional when its default does not fit and is dropped", () => {
+  const schemas = { Size: { type: "integer", default: "big" } };
+  const parameters = [
+    { name: "limit", in: "query", schema: { type: "integer", default: "abc" } },
+    { name: "size", in: "query", schema: { $ref: "#/components/schemas/Size" } },
+  ];
+  const paths = { "/pets": { get: { operationId: "petsList", parameters, responses: { 204: { description: "" } } } } };
+  const document = { openapi: "3.1.0", info: { title: "Pets", version: "1" }, paths, components: { schemas } };
+  const code = convertOpenApiToZod(document)
+    .outputs.map((output) => output.contents)
+    .join("\n");
+
+  expect(code).toMatch(/limit: .*\.optional\(\)/);
+  expect(code).toMatch(/size: .*\.optional\(\)/);
+});
+
 describe("keywords beside $ref", () => {
   const schemas = {
     Name: { type: "string", minLength: 1 },

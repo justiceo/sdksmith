@@ -88,6 +88,13 @@ type RouteMatcherNode = { operation?: RouteOperation; literals: Record<string, R
 type RouteMatcher = { exact: Record<string, RouteOperation>; dynamic: Record<string, Record<number, RouteMatcherNode>> };
 export type RouteCandidate = { operation: RouteOperation; params: Record<string, unknown>; decodeFailed: boolean };
 export type RouteParseOptions = { readBody?: boolean; body?: z.ZodType };
+type RouteValueLocation = "params" | "query" | "headers" | "cookies";
+type RouteRequestSchemas = Partial<Record<RouteValueLocation, z.ZodType>> & {
+  body?: unknown;
+  serialization?: readonly { in: string; name: string; explode?: boolean }[];
+};
+/** What a schema expects of a value that arrives as text. */
+type RouteValueKind = "string" | "number" | "boolean" | "other" | { array: RouteValueKind };
 
 const routeMatcher = buildRouteMatcher(routes);
 
@@ -115,11 +122,13 @@ export async function parseRoute(request: RouteRequest, candidate: RouteCandidat
       error: { code: "validation", message: "Path parameters could not be decoded.", operation, location: "params", issues: [] },
     };
   }
-  const query = routeQueryValues(request);
-  const headers = routeHeaderValues(request.headers);
-  const cookies = routeCookieValues(request, headers);
-  const requestSchemas = operation.request as Partial<Record<"params" | "query" | "headers" | "cookies", z.ZodType>> & { body?: unknown };
-  const parsedParams = validateRouteInput(operation, "params", requestSchemas.params, candidate.params);
+  const requestSchemas = operation.request as RouteRequestSchemas;
+  const rawHeaders = routeHeaderValues(request.headers);
+  const params = routeCoerceRecord(candidate.params, requestSchemas, "params");
+  const query = routeCoerceRecord(routeQueryValues(request), requestSchemas, "query");
+  const headers = routeCoerceRecord(rawHeaders, requestSchemas, "headers");
+  const cookies = routeCoerceRecord(routeCookieValues(request, rawHeaders), requestSchemas, "cookies");
+  const parsedParams = validateRouteInput(operation, "params", requestSchemas.params, params);
   if (!parsedParams.success) return parsedParams;
   const parsedQuery = validateRouteInput(operation, "query", requestSchemas.query, query);
   if (!parsedQuery.success) return parsedQuery;
@@ -229,14 +238,14 @@ function routePathSegments(pathname: string): string[] {
   return pathname.split("/").filter((segment) => segment.length > 0);
 }
 
+// These three return values as received: text, or whatever a framework already parsed. routeCoerceRecord types them.
 function routeQueryValues(request: RouteRequest): Record<string, unknown> {
-  if (request.query !== undefined) return coerceRouteRecord(request.query);
+  if (request.query !== undefined) return routeRecord(request.query);
   const url = new URL(request.url ?? request.originalUrl ?? request.path ?? "/", "http://sdksmith.local");
   const values: Record<string, unknown> = {};
   url.searchParams.forEach((value, key) => {
-    const coerced = coerceRouteScalar(value);
-    if (values[key] === undefined) values[key] = coerced;
-    else values[key] = Array.isArray(values[key]) ? [...values[key], coerced] : [values[key], coerced];
+    if (values[key] === undefined) values[key] = value;
+    else values[key] = Array.isArray(values[key]) ? [...values[key], value] : [values[key], value];
   });
   return values;
 }
@@ -246,16 +255,16 @@ function routeHeaderValues(headers: unknown): Record<string, unknown> {
   if (!headers) return values;
   const maybeHeaders = headers as { forEach?: (callback: (value: string, key: string) => void) => void; entries?: () => Iterable<[string, unknown]> };
   if (typeof maybeHeaders.forEach === "function") {
-    maybeHeaders.forEach((value, key) => { values[key.toLowerCase()] = coerceRouteScalar(value); });
+    maybeHeaders.forEach((value, key) => { values[key.toLowerCase()] = value; });
     return values;
   }
   const entries = typeof maybeHeaders.entries === "function" ? Array.from(maybeHeaders.entries()) : Object.entries(headers as Record<string, unknown>);
-  for (const [key, value] of entries) values[key.toLowerCase()] = coerceRouteValue(value);
+  for (const [key, value] of entries) values[key.toLowerCase()] = value;
   return values;
 }
 
 function routeCookieValues(request: RouteRequest, headers: Record<string, unknown>): Record<string, unknown> {
-  if (request.cookies !== undefined) return coerceRouteRecord(request.cookies);
+  if (request.cookies !== undefined) return routeRecord(request.cookies);
   const cookieHeader = headers.cookie;
   if (typeof cookieHeader !== "string") return {};
   const cookies: Record<string, unknown> = {};
@@ -264,7 +273,7 @@ function routeCookieValues(request: RouteRequest, headers: Record<string, unknow
     if (index < 0) continue;
     const key = part.slice(0, index).trim();
     const value = part.slice(index + 1).trim();
-    if (key) cookies[key] = coerceRouteScalar(value);
+    if (key) cookies[key] = value;
   }
   return cookies;
 }
@@ -288,22 +297,120 @@ function validateRouteInput(operation: RouteOperation, location: "params" | "que
   return { success: false, error: { code: "validation", message: `${location} validation failed.`, operation, location, issues: result.error.issues } };
 }
 
-function coerceRouteRecord(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return {};
+function routeRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? { ...(value as Record<string, unknown>) } : {};
+}
+
+// Path, query, header and cookie values arrive as text, so each is read as the type its schema declares:
+// "123" stays text for a string and becomes 123 for a number, and one value for an array is an array of one.
+function routeCoerceRecord(values: Record<string, unknown>, schemas: RouteRequestSchemas, location: RouteValueLocation): Record<string, unknown> {
+  const shape = routeSchemaShape(schemas[location]);
   const result: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) result[key] = coerceRouteValue(item);
+  for (const [key, value] of Object.entries(values)) {
+    const kind = shape && Object.hasOwn(shape, key) ? routeValueKind(shape[key]) : "other";
+    result[key] = routeCoerceValue(value, kind, routeListSeparator(schemas, location, key));
+  }
   return result;
 }
 
-function coerceRouteValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map((item) => coerceRouteValue(item));
+function routeSchemaShape(schema: unknown): Record<string, unknown> | undefined {
+  const def = (schema as { def?: { type?: unknown; shape?: unknown } } | undefined)?.def;
+  return def?.type === "object" && typeof def.shape === "object" && def.shape !== null ? (def.shape as Record<string, unknown>) : undefined;
+}
+
+// How one text value holds a list: path and header lists are comma-separated (style simple), and query and cookie
+// lists repeat the name unless the parameter says explode: false.
+function routeListSeparator(schemas: RouteRequestSchemas, location: RouteValueLocation, name: string): RegExp | undefined {
+  if (location === "params") return /,/;
+  if (location === "headers") return /\s*,\s*/;
+  const where = location === "query" ? "query" : "cookie";
+  const declared = schemas.serialization?.find((item) => item.in === where && item.name === name);
+  return declared?.explode === false ? /,/ : undefined;
+}
+
+const routeValueKinds = new WeakMap<object, RouteValueKind>();
+
+function routeValueKind(schema: unknown, depth = 0): RouteValueKind {
+  if (typeof schema !== "object" || schema === null || depth > 16) return "other";
+  const known = routeValueKinds.get(schema);
+  if (known !== undefined) return known;
+  const kind = routeValueKindOf((schema as { def?: Record<string, unknown> }).def, depth);
+  routeValueKinds.set(schema, kind);
+  return kind;
+}
+
+function routeValueKindOf(def: Record<string, unknown> | undefined, depth: number): RouteValueKind {
+  switch (def?.type) {
+    case "string":
+    case "template_literal":
+      return "string";
+    case "number":
+      return "number";
+    case "boolean":
+      return "boolean";
+    case "enum":
+      return routeLiteralKind(Object.values((def.entries ?? {}) as Record<string, unknown>));
+    case "literal":
+      return routeLiteralKind((def.values ?? []) as unknown[]);
+    case "array":
+      return { array: routeValueKind(def.element, depth + 1) };
+    case "optional":
+    case "nullable":
+    case "default":
+    case "prefault":
+    case "catch":
+    case "readonly":
+    case "nonoptional":
+      return routeValueKind(def.innerType, depth + 1);
+    case "pipe":
+      return routeValueKind(def.in, depth + 1);
+    case "lazy":
+      return typeof def.getter === "function" ? routeValueKind((def.getter as () => unknown)(), depth + 1) : "other";
+    case "union": {
+      const options = ((def.options ?? []) as { def?: { type?: unknown } }[]).filter((option) => option?.def?.type !== "null");
+      return routeSameKind(options.map((option) => routeValueKind(option, depth + 1)));
+    }
+    case "intersection":
+      return routeSameKind([routeValueKind(def.left, depth + 1), routeValueKind(def.right, depth + 1)]);
+    default:
+      return "other";
+  }
+}
+
+function routeLiteralKind(values: unknown[]): RouteValueKind {
+  const types = new Set(values.filter((value) => value !== null).map((value) => typeof value));
+  if (types.size !== 1) return "other";
+  const [type] = types;
+  return type === "string" || type === "number" || type === "boolean" ? type : "other";
+}
+
+// Alternatives that agree on a kind share it; ones that differ (a string or a number) are guessed from the text.
+function routeSameKind(kinds: RouteValueKind[]): RouteValueKind {
+  if (kinds.length === 0) return "other";
+  const first = JSON.stringify(kinds[0]);
+  return kinds.every((kind) => JSON.stringify(kind) === first) ? kinds[0]! : "other";
+}
+
+function routeCoerceValue(value: unknown, kind: RouteValueKind, separator: RegExp | undefined): unknown {
+  if (typeof kind === "object") {
+    const items = Array.isArray(value) ? value : typeof value === "string" && separator ? (value === "" ? [] : value.split(separator)) : [value];
+    return items.map((item) => routeCoerceValue(item, kind.array, undefined));
+  }
+  // A repeated name where one value is expected stays a list, for validation to refuse.
+  if (Array.isArray(value)) return value.map((item) => routeCoerceValue(item, kind, undefined));
+  if (typeof value !== "string" || kind === "string") return value;
+  if (kind === "number") return routeNumberPattern.test(value) ? Number(value) : value;
+  if (kind === "boolean") return value === "true" ? true : value === "false" ? false : value;
   return coerceRouteScalar(value);
 }
 
+const routeNumberPattern = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+
+// For a value whose schema names no single type: text that reads as a boolean or a number becomes one.
 function coerceRouteScalar(value: unknown): unknown {
   if (typeof value !== "string") return value;
   if (value === "true") return true;
   if (value === "false") return false;
-  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(value)) return Number(value);
+  if (routeNumberPattern.test(value)) return Number(value);
   return value;
 }

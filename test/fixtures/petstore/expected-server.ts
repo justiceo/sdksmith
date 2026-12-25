@@ -32,6 +32,8 @@ export type ServerRequestInfo = {
   rawHeaders: Record<string, unknown>;
   /** The body as received, for signature checks; undefined when the request had none or it was pre-parsed. */
   rawBody?: string;
+  /** The body's bytes as received, for a body that is not text (an email, an upload). */
+  bodyBytes?: Uint8Array;
   /** The original request object handed to fetch()/handle(). */
   raw: unknown;
 };
@@ -132,13 +134,14 @@ export type ServerOptions = {
   validateResponses?: boolean | "error" | "report";
   /** Answer unregistered operations with their example response instead of 501. */
   mock?: boolean;
-  /** Turn a thrown handler error into a response. Defaults to a 500 with a generic body. */
-  onError?: (error: unknown, operation: ServerOperationShape) => ServerAwaitable<ServerResult | undefined>;
 };
 export type ServerHookContext<App> = ServerRequestInfo & { app: App; operation?: ServerOperationShape; auth?: unknown };
 export type ServerConfig<Ops extends Record<string, ServerOperationShape>, Inputs extends Record<keyof Ops, unknown>, App, V> = ServerOptions & {
-  /** Builds the per-request application context handlers get as ctx.app (a database handle, a logger...). */
-  context?: (request: ServerRequestInfo) => ServerAwaitable<App>;
+  /**
+   * Builds the per-request application context handlers get as ctx.app (a database handle, a logger...).
+   * `bindings` is whatever the host passed to fetch()/handle() beside the request (a Worker's env and ctx).
+   */
+  context?: (request: ServerRequestInfo, bindings: unknown) => ServerAwaitable<App>;
   /** A verifier per security scheme the API uses. Once given, every operation's `security` is enforced. */
   security?: V;
   /** One handler per operation, getting the flat input. Every operation needs one (unless mock is set). */
@@ -146,9 +149,16 @@ export type ServerConfig<Ops extends Record<string, ServerOperationShape>, Input
   /** Replace an operation's body schema, for rules the spec can't state (fields that depend on each other). */
   refine?: { [K in keyof Ops]?: (schema: ServerBodySchema<Ops[K]>) => z.ZodType<z.output<ServerBodySchema<Ops[K]>>> };
   /** The body of every error the server itself produces (404, 400, 401, 403, 500...). */
-  formatError?: (error: ServerErrorBody & { status: number }) => unknown;
+  formatError?: (error: ServerErrorBody & { status: number }, context: ServerHookContext<App>) => unknown;
+  /**
+   * Turn a thrown error into a response, whoever threw it: a handler, a hook, a verifier or the context factory
+   * (context.app is then undefined). Defaults to a 500 with a generic body.
+   */
+  onError?: (error: unknown, context: ServerHookContext<App>) => ServerAwaitable<ServerResult | undefined>;
   /** Before matching (CORS preflight, maintenance mode): return a result to answer without going further. */
   onRequest?: (context: ServerHookContext<App>) => ServerAwaitable<ServerResult | undefined>;
+  /** Once a route matched, before authentication (an operation switched off): return a result to answer now. */
+  onMatch?: (context: ServerHookContext<App> & { operation: ServerOperationShape }) => ServerAwaitable<ServerResult | undefined>;
   /** After authentication and parsing, before the handler (input-dependent rate limits). */
   beforeHandler?: (input: unknown, context: ServerContext<ServerOperationShape, App, unknown>) => ServerAwaitable<ServerResult | undefined>;
   /** After every response, errors included: return a result to replace it (logging, extra headers). */
@@ -163,10 +173,10 @@ export type ServerHandlerMap<Ops extends Record<string, ServerOperationShape>, I
 export type ServerSecurityMap<App, Schemes extends string> = { [K in Schemes]: ServerVerifier<App, any> };
 export type Server<Ops extends Record<string, ServerOperationShape>> = {
   route: ServerRouteMap<Ops>;
-  /** Fetch-API entry point (Bun.serve, Deno.serve, Workers, Hono, Node 18+ adapters). */
-  fetch(request: Request): Promise<Response>;
+  /** Fetch-API entry point (Bun.serve, Deno.serve, Workers, Hono, Node 18+ adapters). `bindings` goes to the context factory. */
+  fetch(request: Request, bindings?: unknown): Promise<Response>;
   /** Framework-agnostic entry point (Express, Fastify, Koa...). Pass rawBody with a pre-parsed body so verifiers can check signatures. */
-  handle(request: (RouteRequest & { rawBody?: string }) | Request): Promise<ServerResult>;
+  handle(request: (RouteRequest & { rawBody?: string; bodyBytes?: Uint8Array }) | Request, bindings?: unknown): Promise<ServerResult>;
   /** Dispatch an operation's example request (optionally overridden) in-process; for tests. */
   inject<K extends keyof Ops>(name: K, overrides?: ServerInjectInput<Ops[K]["request"]>): Promise<ServerResult>;
 };
@@ -219,25 +229,37 @@ export function serverCreate<Ops extends Record<string, ServerOperationShape>, A
     if (missing.length > 0) throw new Error(`createServer: no security verifier for ${missing.join(", ")}.`);
   }
 
-  function fail(status: number, body: ServerErrorBody, headers: ServerHeaders = {}): ServerResult {
-    return { status, headers, body: options.formatError ? options.formatError({ ...body, status }) : body };
+  type Hooked = ServerHookContext<App>;
+
+  function fail(context: Hooked, status: number, body: ServerErrorBody, headers: ServerHeaders = {}): ServerResult {
+    return { status, headers, body: options.formatError ? options.formatError({ ...body, status }, context) : body };
   }
 
-  function internalError(operationId: string | undefined): ServerResult {
-    return fail(500, { code: "internal", message: "Internal server error.", operationId });
+  // onError decides; an onError that throws, or declines, leaves the generic 500.
+  async function errorResult(error: unknown, context: Hooked): Promise<ServerResult> {
+    try {
+      const handled = await options.onError?.(error, context);
+      if (handled) return handled;
+    } catch {
+      // Answered below.
+    }
+    return fail(context, 500, { code: "internal", message: "Internal server error.", operationId: context.operation?.operationId });
   }
 
-  async function handle(request: (RouteRequest & { rawBody?: string }) | Request): Promise<ServerResult> {
+  async function handle(request: (RouteRequest & { rawBody?: string; bodyBytes?: Uint8Array }) | Request, bindings?: unknown): Promise<ServerResult> {
     let routeRequest: RouteRequest = request;
     let rawBody: string | undefined;
+    let bodyBytes: Uint8Array | undefined;
     let unreadable = false;
     if (typeof Request !== "undefined" && request instanceof Request) {
       const body = await serverReadBody(request);
       rawBody = body.raw;
+      bodyBytes = body.bytes;
       unreadable = !body.success;
       routeRequest = { method: request.method, url: request.url, headers: request.headers, body: body.success ? body.value : undefined };
     } else {
       rawBody = (request as { rawBody?: string }).rawBody;
+      bodyBytes = (request as { bodyBytes?: Uint8Array }).bodyBytes;
     }
     const url = routeRequest.url ?? routeRequest.originalUrl ?? routeRequest.path ?? "/";
     const info: ServerRequestInfo = {
@@ -246,39 +268,41 @@ export function serverCreate<Ops extends Record<string, ServerOperationShape>, A
       url,
       rawHeaders: serverHeaderRecord(routeRequest.headers),
       rawBody,
+      bodyBytes,
       raw: request,
     };
-    const hookContext: ServerHookContext<App> = { ...info, app: undefined as App };
+    const hookContext: Hooked = { ...info, app: undefined as App };
     let result: ServerResult;
     try {
-      hookContext.app = (options.context ? await options.context(info) : undefined) as App;
+      hookContext.app = (options.context ? await options.context(info, bindings) : undefined) as App;
       result = unreadable
-        ? ((await options.onRequest?.(hookContext)) ?? fail(400, { code: "body", message: "Request body could not be parsed." }))
+        ? ((await options.onRequest?.(hookContext)) ?? fail(hookContext, 400, { code: "body", message: "Request body could not be parsed." }))
         : await dispatch(routeRequest, info, hookContext.app, hookContext);
     } catch (error) {
-      // A throwing context factory, hook or verifier; handler errors are caught (and given to onError) in dispatch.
-      result = internalError(hookContext.operation?.operationId);
-      if (hookContext.operation) result = (await options.onError?.(error, hookContext.operation)) ?? result;
+      // A throwing context factory, hook or verifier; a handler's errors are caught in dispatch.
+      result = await errorResult(error, hookContext);
     }
     return (await options.onResponse?.(result, hookContext)) ?? result;
   }
 
-  async function dispatch(routeRequest: RouteRequest, info: ServerRequestInfo, app: App, hookContext: ServerHookContext<App>): Promise<ServerResult> {
+  async function dispatch(routeRequest: RouteRequest, info: ServerRequestInfo, app: App, hookContext: Hooked): Promise<ServerResult> {
     const earlyResult = await options.onRequest?.(hookContext);
     if (earlyResult) return earlyResult;
     const candidate = findRoute(routeRequest);
-    if (!candidate) return fail(404, { code: "notFound", message: `No route matched ${info.method} ${info.path}.` });
+    if (!candidate) return fail(hookContext, 404, { code: "notFound", message: `No route matched ${info.method} ${info.path}.` });
     const operation = candidate.operation as unknown as ServerOperationShape;
     hookContext.operation = operation;
+    const matchResult = await options.onMatch?.(hookContext as Hooked & { operation: ServerOperationShape });
+    if (matchResult) return matchResult;
     const contentType = serverBaseContentType(info.rawHeaders["content-type"]);
     const hasBody = (info.rawBody ?? "") !== "" || routeRequest.body !== undefined;
     const declaredMediaTypes = tables.bodyMediaTypes[names.get(operation) ?? ""] ?? [];
     if (hasBody && serverSimpleContentTypes.has(contentType) && !declaredMediaTypes.includes(contentType)) {
-      return fail(415, { code: "body", message: `Content type ${contentType} is not accepted.`, operationId: operation.operationId });
+      return fail(hookContext, 415, { code: "body", message: `Content type ${contentType} is not accepted.`, operationId: operation.operationId });
     }
     let auth: Record<string, unknown> = {};
     if (enforceSecurity) {
-      const authenticated = await serverAuthenticate(operation, candidate.params, info, app);
+      const authenticated = await serverAuthenticate(operation, candidate.params, info, hookContext);
       if ("result" in authenticated) return authenticated.result;
       auth = authenticated.auth;
       hookContext.auth = auth;
@@ -287,14 +311,14 @@ export function serverCreate<Ops extends Record<string, ServerOperationShape>, A
     if (!match.success) {
       const error = match.error;
       const operationId = operation.operationId;
-      if (error.code === "validation") return fail(400, { code: "validation", message: error.message, operationId, location: error.location, issues: error.issues });
-      return fail(400, { code: "body", message: error.message, operationId });
+      if (error.code === "validation") return fail(hookContext, 400, { code: "validation", message: error.message, operationId, location: error.location, issues: error.issues });
+      return fail(hookContext, 400, { code: "body", message: error.message, operationId });
     }
     const registered = handlers.get(operation);
     if (!registered) {
       const example = options.mock ? tables.examples[names.get(operation) ?? ""] : undefined;
       if (example) return serverExampleResult(operation, example);
-      return fail(501, { code: "notImplemented", message: `Operation ${operation.operationId} is not implemented.`, operationId: operation.operationId });
+      return fail(hookContext, 501, { code: "notImplemented", message: `Operation ${operation.operationId} is not implemented.`, operationId: operation.operationId });
     }
     const parts: Record<string, unknown> = {};
     for (const part of serverRequestParts) {
@@ -320,14 +344,13 @@ export function serverCreate<Ops extends Record<string, ServerOperationShape>, A
         reply = serverIsReply(value) ? value : { status: serverPrimaryStatus(operation), body: value };
       }
     } catch (error) {
-      const handled = await options.onError?.(error, operation);
-      return handled ?? internalError(operation.operationId);
+      return errorResult(error, hookContext);
     }
     if (options.validateResponses) {
       const checked = serverValidateReply(operation, reply);
       if (checked.issues) {
         if (options.validateResponses === "report") options.onResponseIssues?.(checked.issues, hookContext);
-        else return fail(500, { code: "response", message: `Response does not match the ${operation.operationId} schema.`, operationId: operation.operationId, issues: checked.issues });
+        else return fail(hookContext, 500, { code: "response", message: `Response does not match the ${operation.operationId} schema.`, operationId: operation.operationId, issues: checked.issues });
       } else {
         reply = { ...reply, body: checked.body };
       }
@@ -336,7 +359,7 @@ export function serverCreate<Ops extends Record<string, ServerOperationShape>, A
   }
 
   // Requirements are alternatives, tried in order; the schemes inside one must all accept.
-  async function serverAuthenticate(operation: ServerOperationShape, params: Record<string, unknown>, request: ServerRequestInfo, app: App): Promise<{ auth: Record<string, unknown> } | { result: ServerResult }> {
+  async function serverAuthenticate(operation: ServerOperationShape, params: Record<string, unknown>, request: ServerRequestInfo, hookContext: Hooked): Promise<{ auth: Record<string, unknown> } | { result: ServerResult }> {
     const requirements = operation.security ?? [];
     if (requirements.length === 0) return { auth: {} };
     // Verifiers see the requested scopes, so a verdict is reused only for the same scheme and scopes.
@@ -347,7 +370,7 @@ export function serverCreate<Ops extends Record<string, ServerOperationShape>, A
       if (!verdict) {
         const scheme = tables.schemes[name] ?? { type: "mutualTLS" as const };
         const credential = serverCredential(scheme, request);
-        verdict = Promise.resolve(verifiers![name]!({ credential, name, scheme, scopes, operation, params, request, app }));
+        verdict = Promise.resolve(verifiers![name]!({ credential, name, scheme, scopes, operation, params, request, app: hookContext.app }));
         verdicts.set(key, verdict);
       }
       return verdict;
@@ -364,7 +387,7 @@ export function serverCreate<Ops extends Record<string, ServerOperationShape>, A
           const body = verdict.body ?? (verdict.status === 403
             ? { code: "forbidden" as const, message: "Not allowed.", operationId: operation.operationId }
             : { code: "unauthorized" as const, message: "Authentication failed.", operationId: operation.operationId });
-          const result = verdict.body === undefined ? fail(verdict.status, body as ServerErrorBody, verdict.headers) : { status: verdict.status, headers: verdict.headers ?? {}, body };
+          const result = verdict.body === undefined ? fail(hookContext, verdict.status, body as ServerErrorBody, verdict.headers) : { status: verdict.status, headers: verdict.headers ?? {}, body };
           return { result };
         }
         const missing = scopes.filter((scope) => !verdict.scopes.includes(scope));
@@ -377,14 +400,14 @@ export function serverCreate<Ops extends Record<string, ServerOperationShape>, A
       return { auth };
     }
     if (missingScopes) {
-      return { result: fail(403, { code: "forbidden", message: `Missing scope ${missingScopes.join(", ")}.`, operationId: operation.operationId }) };
+      return { result: fail(hookContext, 403, { code: "forbidden", message: `Missing scope ${missingScopes.join(", ")}.`, operationId: operation.operationId }) };
     }
     const challenge = serverChallenge(requirements, tables.schemes);
-    return { result: fail(401, { code: "unauthorized", message: "Authentication required.", operationId: operation.operationId }, challenge ? { "www-authenticate": challenge } : {}) };
+    return { result: fail(hookContext, 401, { code: "unauthorized", message: "Authentication required.", operationId: operation.operationId }, challenge ? { "www-authenticate": challenge } : {}) };
   }
 
-  async function fetchHandler(request: Request): Promise<Response> {
-    return serverToResponse(await handle(request));
+  async function fetchHandler(request: Request, bindings?: unknown): Promise<Response> {
+    return serverToResponse(await handle(request, bindings));
   }
 
   async function inject(name: keyof Ops, overrides: Record<string, unknown> = {}): Promise<ServerResult> {
@@ -537,11 +560,13 @@ function serverHeaderRecord(headers: unknown): Record<string, unknown> {
   return result;
 }
 
-// JSON and form bodies are parsed; anything else is passed on as text. `raw` keeps the text for signature checks.
-async function serverReadBody(request: Request): Promise<{ success: true; value: unknown; raw?: string } | { success: false; raw?: string }> {
+// JSON and form bodies are parsed; anything else is passed on as text. `raw` keeps the text for signature checks,
+// and `bytes` what was received, since text is a lossy reading of a body that is not text.
+async function serverReadBody(request: Request): Promise<{ success: true; value: unknown; raw?: string; bytes?: Uint8Array } | { success: false; raw?: string; bytes?: Uint8Array }> {
   if (request.body === null || request.bodyUsed) return { success: true, value: undefined };
-  const text = await request.text();
-  if (text.length === 0) return { success: true, value: undefined, raw: text };
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  const text = new TextDecoder().decode(bytes);
+  if (text.length === 0) return { success: true, value: undefined, raw: text, bytes };
   const contentType = (request.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
   if (contentType === "application/x-www-form-urlencoded") {
     // No prototype, so fields named constructor or __proto__ are plain fields.
@@ -550,13 +575,13 @@ async function serverReadBody(request: Request): Promise<{ success: true; value:
       const existing = value[key];
       value[key] = existing === undefined ? item : Array.isArray(existing) ? [...existing, item] : [existing, item];
     });
-    return { success: true, value, raw: text };
+    return { success: true, value, raw: text, bytes };
   }
-  if (!/[/+]json$/.test(contentType)) return { success: true, value: text, raw: text };
+  if (!/[/+]json$/.test(contentType)) return { success: true, value: text, raw: text, bytes };
   try {
-    return { success: true, value: JSON.parse(text), raw: text };
+    return { success: true, value: JSON.parse(text), raw: text, bytes };
   } catch {
-    return { success: false, raw: text };
+    return { success: false, raw: text, bytes };
   }
 }
 
@@ -567,7 +592,7 @@ export function serverToResponse(result: ServerResult): Response {
     return new Response(null, { status: result.status, headers });
   }
   if (typeof body === "string" || body instanceof ArrayBuffer || ArrayBuffer.isView(body) || (typeof Blob !== "undefined" && body instanceof Blob) || (typeof ReadableStream !== "undefined" && body instanceof ReadableStream)) {
-    return new Response(body as BodyInit, { status: result.status, headers });
+    return new Response(body as ConstructorParameters<typeof Response>[0], { status: result.status, headers });
   }
   if (!headers.has("content-type")) headers.set("content-type", "application/json");
   return new Response(JSON.stringify(body), { status: result.status, headers });

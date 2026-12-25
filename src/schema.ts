@@ -495,21 +495,24 @@ function applyArrayConstraints(expression: string, schema: Record<string, unknow
   return expression;
 }
 
-function schemaHasDefault(schema: unknown, context: ConvertContext): boolean {
+/** Whether the converted schema fills in a default. One that is not emitted, as it does not fit, does not count. */
+export function schemaHasDefault(schema: unknown, context: ConvertContext): boolean {
   const object = asRecord(schema);
   if (!object) {
     return false;
   }
+  const isRef = typeof object.$ref === "string" && object.$ref.startsWith(schemaRefPrefix);
+  const target = isRef
+    ? asRecord(context.schemas[unescapePointer(String(object.$ref).slice(schemaRefPrefix.length))])
+    : undefined;
   // OpenAPI 3.0 ignores a default beside $ref, so only 3.1 counts it.
-  if (object.default !== undefined && (typeof object.$ref !== "string" || context.dialect === "3.1")) {
-    return true;
-  }
-  if (typeof object.$ref === "string" && object.$ref.startsWith(schemaRefPrefix)) {
-    const target = unescapePointer(object.$ref.slice(schemaRefPrefix.length));
-    const targetSchema = context.schemas[target];
-    return isSchemaObject(targetSchema) && (targetSchema as Record<string, unknown>).default !== undefined;
-  }
-  return false;
+  const own = object.default !== undefined && (typeof object.$ref !== "string" || context.dialect === "3.1");
+  const holder = own ? { ...target, ...object } : target;
+  return (
+    holder?.default !== undefined &&
+    jsonLiteral(holder.default) !== undefined &&
+    isDefaultCompatible(holder, holder.default)
+  );
 }
 
 function convertObject(schema: Record<string, unknown>, context: ConvertContext): string {
