@@ -1,0 +1,500 @@
+import { httpMethods } from "./core.js";
+import { asRecord } from "./emit.js";
+import { listPathItems, pointerTo, resolvePointer } from "./json.js";
+const ruleNames = new Set([
+    "operationId",
+    "tag",
+    "summary",
+    "security",
+    "responses",
+    "requestBody",
+    "inputNames",
+    "keywords",
+    "extensions",
+    "paths",
+    "custom",
+]);
+/** Checks a document against the rules given; an empty result means it follows all of them. */
+export function lintOpenApiDocument(document, rules, source = {}) {
+    for (const name of Object.keys(rules)) {
+        if (!ruleNames.has(name)) {
+            throw new Error(`Unknown lint rule: ${name}`);
+        }
+    }
+    const byFile = rules.tag === "file" || (typeof rules.operationId === "object" && rules.operationId.prefix === "file");
+    if (byFile && !source.fileOf) {
+        throw new Error("Lint rules that go by file need to know which file each operation is in (fileOf).");
+    }
+    const root = asRecord(document);
+    if (!root) {
+        return [{ rule: "document", message: "The document is not an object.", path: "#" }];
+    }
+    const fileOf = source.fileOf ?? (() => undefined);
+    const operations = listOperations(root, fileOf);
+    const reports = [];
+    const report = (issue) => {
+        reports.push(issue);
+    };
+    checkOperationIds(operations, rules.operationId, report);
+    for (const item of operations) {
+        checkTag(item, rules.tag, report);
+        if (rules.summary && !isText(item.operation.summary)) {
+            report({ rule: "summary", message: "The operation has no summary.", path: item.pointer });
+        }
+        checkOperationSecurity(item, rules.security, report);
+        checkResponses(item, rules.responses, report);
+        if (rules.requestBody === "object") {
+            checkRequestBody(root, item, report);
+        }
+        if (rules.inputNames === "distinct") {
+            checkInputNames(root, item, report);
+        }
+    }
+    checkDocumentSecurity(root, rules.security, report);
+    if (rules.paths) {
+        checkPaths(root, rules.paths.pattern, report);
+    }
+    if (rules.keywords) {
+        checkKeywords(root, new Set(rules.keywords.forbid), report);
+    }
+    if (rules.extensions) {
+        checkExtensions(root, "#", "object", new Set(rules.extensions.allow), report);
+    }
+    for (const rule of rules.custom ?? []) {
+        rule(root, report, { fileOf, operations });
+    }
+    return reports
+        .map((issue) => {
+        const file = fileOf(issue.path);
+        return file === undefined ? issue : { ...issue, file };
+    })
+        .sort((left, right) => compareText(left.file ?? "", right.file ?? "") ||
+        compareText(left.path, right.path) ||
+        compareText(left.rule, right.rule));
+}
+function compareText(left, right) {
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+function isText(value) {
+    return typeof value === "string" && value.trim().length > 0;
+}
+function listOperations(root, fileOf) {
+    const operations = [];
+    for (const [path, pathItem] of listPathItems(root)) {
+        for (const method of httpMethods) {
+            const operation = asRecord(pathItem[method]);
+            if (operation) {
+                const pointer = pointerTo("#/paths", path, method);
+                operations.push({ method, path, pointer, operation, pathItem, file: fileOf(pointer) });
+            }
+        }
+    }
+    return operations;
+}
+function describeOperation(item) {
+    return `${item.method.toUpperCase()} ${item.path}`;
+}
+/** "api/domain-dns.yaml" is "domain-dns". */
+function fileBaseName(file) {
+    const name = file.slice(Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")) + 1);
+    const dot = name.lastIndexOf(".");
+    return dot > 0 ? name.slice(0, dot) : name;
+}
+function camelCase(value) {
+    return value
+        .split(/[^A-Za-z0-9]+/)
+        .filter((word) => word.length > 0)
+        .map((word, index) => (index === 0 ? word[0].toLowerCase() : word[0].toUpperCase()) + word.slice(1))
+        .join("");
+}
+// "auth" is a prefix of "authLogin" and of "auth", but not of "authorize": the prefix ends at a word boundary.
+function hasWordPrefix(value, prefix) {
+    return value.startsWith(prefix) && !/^[a-z]/.test(value.slice(prefix.length));
+}
+function checkOperationIds(operations, rule, report) {
+    if (!rule) {
+        return;
+    }
+    const firstUse = new Map();
+    for (const item of operations) {
+        const id = item.operation.operationId;
+        if (!isText(id)) {
+            report({ rule: "operationId", message: "The operation has no operationId.", path: item.pointer });
+            continue;
+        }
+        const path = pointerTo(item.pointer, "operationId");
+        if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(id)) {
+            report({ rule: "operationId", message: `"${id}" is not a valid identifier.`, path });
+        }
+        const first = firstUse.get(id);
+        if (first) {
+            report({ rule: "operationId", message: `"${id}" is also the operationId of ${describeOperation(first)}.`, path });
+        }
+        else {
+            firstUse.set(id, item);
+        }
+        if (typeof rule !== "object") {
+            continue;
+        }
+        const tags = Array.isArray(item.operation.tags) ? item.operation.tags : [];
+        const named = rule.prefix === "file" ? item.file && fileBaseName(item.file) : tags.find(isText);
+        if (!named) {
+            report({ rule: "operationId", message: `The operation has no ${rule.prefix} to take its prefix from.`, path });
+        }
+        else if (!hasWordPrefix(id, camelCase(named))) {
+            const message = `"${id}" must start with "${camelCase(named)}", after its ${rule.prefix}.`;
+            report({ rule: "operationId", message, path });
+        }
+    }
+}
+function checkTag(item, rule, report) {
+    if (!rule) {
+        return;
+    }
+    const tags = Array.isArray(item.operation.tags) ? item.operation.tags.filter(isText) : [];
+    if (rule === "required") {
+        if (tags.length === 0) {
+            report({ rule: "tag", message: "The operation has no tag.", path: item.pointer });
+        }
+        return;
+    }
+    const expected = item.file === undefined ? undefined : fileBaseName(item.file);
+    if (tags.length !== 1 || tags[0] !== expected) {
+        const message = `The operation's tags must be exactly ["${expected ?? "?"}"], after its file.`;
+        report({ rule: "tag", message, path: item.pointer });
+    }
+}
+function escapeRegExp(text) {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+// In an allowed name, `*` stands for any run of characters: "*Signature" allows every provider's signature scheme.
+function schemeMatcher(allowed) {
+    const patterns = allowed.map((name) => new RegExp(`^${name.split("*").map(escapeRegExp).join(".*")}$`));
+    return (name) => patterns.some((pattern) => pattern.test(name));
+}
+function checkSecurityRequirements(security, path, allowed, report) {
+    if (!Array.isArray(security)) {
+        return;
+    }
+    const isAllowed = schemeMatcher(allowed);
+    security.forEach((requirement, index) => {
+        for (const name of Object.keys(asRecord(requirement) ?? {})) {
+            if (!isAllowed(name)) {
+                const message = `The security scheme "${name}" is not one of: ${allowed.join(", ")}.`;
+                report({ rule: "security", message, path: pointerTo(path, index, name) });
+            }
+        }
+    });
+}
+function checkOperationSecurity(item, rule, report) {
+    if (!rule) {
+        return;
+    }
+    if (rule.explicit && !Array.isArray(item.operation.security)) {
+        report({ rule: "security", message: "The operation does not state its own security.", path: item.pointer });
+    }
+    if (rule.allowed) {
+        checkSecurityRequirements(item.operation.security, pointerTo(item.pointer, "security"), rule.allowed, report);
+    }
+}
+function checkDocumentSecurity(root, rule, report) {
+    if (rule?.allowed) {
+        checkSecurityRequirements(root.security, "#/security", rule.allowed, report);
+    }
+}
+function checkResponses(item, rule, report) {
+    if (!rule) {
+        return;
+    }
+    const statuses = Object.keys(asRecord(item.operation.responses) ?? {}).filter((key) => !key.startsWith("x-"));
+    const path = pointerTo(item.pointer, "responses");
+    for (const status of rule.allow ? statuses : []) {
+        if (!rule.allow.includes(status)) {
+            const message = `The response "${status}" is not one of: ${rule.allow.join(", ")}.`;
+            report({ rule: "responses", message, path: pointerTo(path, status) });
+        }
+    }
+    for (const status of rule.require ?? []) {
+        if (!statuses.includes(status)) {
+            report({ rule: "responses", message: `The operation has no "${status}" response.`, path });
+        }
+    }
+}
+function checkPaths(root, pattern, report) {
+    const expression = new RegExp(pattern);
+    for (const path of Object.keys(asRecord(root.paths) ?? {})) {
+        if (!path.startsWith("x-") && !expression.test(path)) {
+            report({ rule: "paths", message: `The path does not match ${pattern}.`, path: pointerTo("#/paths", path) });
+        }
+    }
+}
+const MAX_REF_DEPTH = 32;
+/** Follows `$ref`s to the object they name; a chain that loops or leads nowhere resolves to nothing. */
+function deref(root, value) {
+    let current = asRecord(value);
+    for (let depth = 0; current && typeof current.$ref === "string"; depth += 1) {
+        if (depth >= MAX_REF_DEPTH) {
+            return undefined;
+        }
+        current = asRecord(resolvePointer(root, current.$ref));
+    }
+    return current;
+}
+function isJsonMediaType(mediaType) {
+    const essence = mediaType.split(";")[0].trim().toLowerCase();
+    return essence === "application/json" || essence.endsWith("+json");
+}
+/** The schemas of an operation's JSON request bodies, each with the pointer it is written at. */
+function jsonBodySchemas(root, item) {
+    const written = asRecord(item.operation.requestBody);
+    const body = deref(root, written);
+    const basePath = typeof written?.$ref === "string" && written.$ref.startsWith("#/")
+        ? written.$ref
+        : pointerTo(item.pointer, "requestBody");
+    return Object.entries(asRecord(body?.content) ?? {})
+        .filter(([mediaType]) => isJsonMediaType(mediaType))
+        .map(([mediaType, media]) => ({
+        schema: asRecord(media)?.schema,
+        path: pointerTo(basePath, "content", mediaType, "schema"),
+    }));
+}
+function isObjectSchema(root, value, depth = 0) {
+    const schema = deref(root, value);
+    if (!schema || depth > MAX_REF_DEPTH) {
+        return false;
+    }
+    if (schema.type !== undefined) {
+        return schema.type === "object";
+    }
+    if (asRecord(schema.properties)) {
+        return true;
+    }
+    for (const keyword of ["allOf", "oneOf", "anyOf"]) {
+        const members = schema[keyword];
+        if (Array.isArray(members) && members.length > 0) {
+            return members.every((member) => isObjectSchema(root, member, depth + 1));
+        }
+    }
+    return false;
+}
+function checkRequestBody(root, item, report) {
+    for (const body of jsonBodySchemas(root, item)) {
+        if (!isObjectSchema(root, body.schema)) {
+            report({ rule: "requestBody", message: "The JSON request body is not an object.", path: body.path });
+        }
+    }
+}
+function propertyNames(root, value, names, depth = 0) {
+    const schema = deref(root, value);
+    if (!schema || depth > MAX_REF_DEPTH) {
+        return;
+    }
+    for (const name of Object.keys(asRecord(schema.properties) ?? {})) {
+        names.add(name);
+    }
+    for (const keyword of ["allOf", "oneOf", "anyOf"]) {
+        const members = schema[keyword];
+        for (const member of Array.isArray(members) ? members : []) {
+            propertyNames(root, member, names, depth + 1);
+        }
+    }
+}
+function checkInputNames(root, item, report) {
+    const places = new Map();
+    const add = (name, place) => {
+        places.set(name, (places.get(name) ?? new Set()).add(place));
+    };
+    const parameters = [item.pathItem.parameters, item.operation.parameters].flatMap((list) => Array.isArray(list) ? list : []);
+    for (const written of parameters) {
+        const parameter = deref(root, written);
+        if (typeof parameter?.name === "string" && (parameter.in === "path" || parameter.in === "query")) {
+            add(parameter.name, `a ${parameter.in} parameter`);
+        }
+    }
+    const bodyNames = new Set();
+    for (const body of jsonBodySchemas(root, item)) {
+        propertyNames(root, body.schema, bodyNames);
+    }
+    for (const name of bodyNames) {
+        add(name, "a body field");
+    }
+    for (const [name, found] of places) {
+        if (found.size > 1) {
+            const message = `"${name}" is ${[...found].join(" and ")}.`;
+            report({ rule: "inputNames", message, path: item.pointer });
+        }
+    }
+}
+const schemaMapKeywords = ["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"];
+const schemaListKeywords = ["allOf", "anyOf", "oneOf", "prefixItems"];
+const schemaValueKeywords = [
+    "additionalProperties",
+    "items",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contains",
+    "propertyNames",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+];
+// Visits a schema and the schemas written inside it. `$ref`s are not followed: what they name is visited where it is
+// written, so each schema is seen once.
+function visitSchema(value, path, visit) {
+    const schema = asRecord(value);
+    if (!schema) {
+        return;
+    }
+    visit(schema, path);
+    for (const keyword of schemaMapKeywords) {
+        for (const [name, member] of Object.entries(asRecord(schema[keyword]) ?? {})) {
+            visitSchema(member, pointerTo(path, keyword, name), visit);
+        }
+    }
+    for (const keyword of schemaListKeywords) {
+        const members = schema[keyword];
+        (Array.isArray(members) ? members : []).forEach((member, index) => {
+            visitSchema(member, pointerTo(path, keyword, index), visit);
+        });
+    }
+    for (const keyword of schemaValueKeywords) {
+        visitSchema(schema[keyword], pointerTo(path, keyword), visit);
+    }
+}
+function visitContent(value, path, visit) {
+    for (const [mediaType, media] of Object.entries(asRecord(value) ?? {})) {
+        visitSchema(asRecord(media)?.schema, pointerTo(path, mediaType, "schema"), visit);
+    }
+}
+// Parameters and headers hold a schema the same two ways.
+function visitParameter(value, path, visit) {
+    const parameter = asRecord(value);
+    visitSchema(parameter?.schema, pointerTo(path, "schema"), visit);
+    visitContent(parameter?.content, pointerTo(path, "content"), visit);
+}
+function visitResponse(value, path, visit) {
+    const response = asRecord(value);
+    visitContent(response?.content, pointerTo(path, "content"), visit);
+    for (const [name, header] of Object.entries(asRecord(response?.headers) ?? {})) {
+        visitParameter(header, pointerTo(path, "headers", name), visit);
+    }
+}
+function visitPathItem(value, path, visit) {
+    const pathItem = asRecord(value);
+    if (!pathItem) {
+        return;
+    }
+    const visitParameters = (list, base) => {
+        (Array.isArray(list) ? list : []).forEach((parameter, index) => {
+            visitParameter(parameter, pointerTo(base, "parameters", index), visit);
+        });
+    };
+    visitParameters(pathItem.parameters, path);
+    for (const method of httpMethods) {
+        const operation = asRecord(pathItem[method]);
+        if (!operation) {
+            continue;
+        }
+        const base = pointerTo(path, method);
+        visitParameters(operation.parameters, base);
+        visitContent(asRecord(operation.requestBody)?.content, pointerTo(base, "requestBody", "content"), visit);
+        for (const [status, response] of Object.entries(asRecord(operation.responses) ?? {})) {
+            visitResponse(response, pointerTo(base, "responses", status), visit);
+        }
+    }
+}
+function visitDocumentSchemas(root, visit) {
+    const components = asRecord(root.components) ?? {};
+    const each = (section, visitMember) => {
+        for (const [name, member] of Object.entries(asRecord(components[section]) ?? {})) {
+            visitMember(member, pointerTo("#/components", section, name), visit);
+        }
+    };
+    each("schemas", visitSchema);
+    each("parameters", visitParameter);
+    each("headers", visitParameter);
+    each("requestBodies", (value, path) => visitContent(asRecord(value)?.content, pointerTo(path, "content"), visit));
+    each("responses", visitResponse);
+    each("pathItems", visitPathItem);
+    for (const key of ["paths", "webhooks"]) {
+        for (const [name, pathItem] of Object.entries(asRecord(root[key]) ?? {})) {
+            visitPathItem(pathItem, pointerTo("#", key, name), visit);
+        }
+    }
+}
+function checkKeywords(root, forbidden, report) {
+    visitDocumentSchemas(root, (schema, path) => {
+        for (const keyword of Object.keys(schema)) {
+            if (forbidden.has(keyword)) {
+                const message = `The keyword "${keyword}" may not be used.`;
+                report({ rule: "keywords", message, path: pointerTo(path, keyword) });
+            }
+        }
+    });
+}
+// Objects whose keys are names someone chose (a property, a header, a component), so a key that starts with "x-" there
+// is a name and not an extension.
+const nameMapKeys = new Set([
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+    "dependentRequired",
+    "headers",
+    "content",
+    "encoding",
+    "variables",
+    "mapping",
+    "scopes",
+    "callbacks",
+    "links",
+    "schemas",
+    "parameters",
+    "requestBodies",
+    "securitySchemes",
+    "pathItems",
+    "webhooks",
+]);
+// Keys that hold data rather than OpenAPI objects.
+const dataKeys = new Set(["example", "examples", "default", "const", "enum", "security", "required"]);
+function checkExtensions(value, path, kind, allowed, report) {
+    if (Array.isArray(value)) {
+        value.forEach((item, index) => {
+            checkExtensions(item, pointerTo(path, index), "object", allowed, report);
+        });
+        return;
+    }
+    const object = asRecord(value);
+    if (!object) {
+        return;
+    }
+    for (const [key, member] of Object.entries(object)) {
+        const memberPath = pointerTo(path, key);
+        if (kind === "names") {
+            checkExtensions(member, memberPath, "object", allowed, report);
+        }
+        else if (key.startsWith("x-")) {
+            // An extension's own contents are whatever it defines them to be.
+            if (!allowed.has(key)) {
+                report({ rule: "extensions", message: `The extension "${key}" may not be used.`, path: memberPath });
+            }
+        }
+        else if (kind === "keyed") {
+            checkExtensions(member, memberPath, "object", allowed, report);
+        }
+        else if (!dataKeys.has(key)) {
+            checkExtensions(member, memberPath, memberKind(key, path), allowed, report);
+        }
+    }
+}
+function memberKind(key, parentPath) {
+    if (key === "paths") {
+        return "keyed";
+    }
+    if (key === "responses") {
+        return parentPath === "#/components" ? "names" : "keyed";
+    }
+    return nameMapKeys.has(key) ? "names" : "object";
+}
