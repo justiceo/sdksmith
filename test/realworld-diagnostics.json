@@ -4,7 +4,7 @@
     "warning:ambiguous.recordValue": 5,
     "warning:ambiguous.type": 56,
     "warning:unsafe.default": 1,
-    "warning:unsupported.format": 75
+    "warning:unsupported.format": 76
   },
   "instagram": {
     "error:invalid.openapiVersion": 1,
@@ -58,18 +58,18 @@
   },
   "sendgrid": {
     "warning:ambiguous.operationId": 1,
-    "warning:ambiguous.recordValue": 78,
+    "warning:ambiguous.recordValue": 75,
     "warning:ambiguous.type": 48,
     "warning:unsupported.format": 2
   },
   "slack": {
-    "warning:ambiguous.recordValue": 7,
-    "warning:ambiguous.type": 22,
+    "warning:ambiguous.recordValue": 8,
+    "warning:ambiguous.type": 60,
     "warning:unsupported.mcpRequestBody": 91,
     "warning:unsupported.mediaType": 90
   },
   "spotify": {
-    "warning:ambiguous.recordValue": 5,
+    "warning:ambiguous.recordValue": 31,
     "warning:unsupported.discriminator": 6
   },
   "stripe": {
@@ -97,7 +97,7 @@
     "warning:ambiguous.arrayItems": 1,
     "warning:ambiguous.operationId": 1,
     "warning:ambiguous.recordValue": 14,
-    "warning:ambiguous.type": 2,
+    "warning:ambiguous.type": 4,
     "warning:unsafe.default": 1,
     "warning:unsupported.mcpRequestBody": 1,
     "warning:unsupported.mediaType": 1

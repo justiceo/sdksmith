@@ -34,6 +34,9 @@ export function convertSchema(schema: unknown, context: ConvertContext): string 
 }
 
 function convertSchemaInner(schema: unknown, context: ConvertContext): string {
+  if (typeof schema === "boolean" && context.dialect === "3.1") {
+    return schema ? "z.unknown()" : "z.never()";
+  }
   const object = asRecord(schema);
   if (!object) {
     addInvalidSchema(context, "Schema must be an object.");
@@ -74,41 +77,89 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
     }
   }
 
-  if (Array.isArray(object.oneOf)) {
-    return applyDefault(applyNullable(convertUnion(object.oneOf, context, "oneOf"), object), object, context);
+  const parts: string[] = [];
+  for (const keyword of ["oneOf", "anyOf", "allOf"] as const) {
+    const branches = object[keyword];
+    if (Array.isArray(branches)) {
+      parts.push(keyword === "allOf" ? convertAllOf(branches, context) : convertUnion(branches, context, keyword));
+    }
   }
-  if (Array.isArray(object.anyOf)) {
-    return applyDefault(applyNullable(convertUnion(object.anyOf, context, "anyOf"), object), object, context);
-  }
-  if (Array.isArray(object.allOf)) {
-    return applyDefault(applyNullable(convertAllOf(object.allOf, context), object), object, context);
-  }
-
+  const composed = parts.length > 0;
   if (Object.hasOwn(object, "const")) {
-    const literal = literalExpression(object.const, context, "unsafe.literal") ?? "z.unknown()";
-    return applyDefault(applyNullable(literal, object), object, context);
+    parts.push(literalExpression(object.const, context, "unsafe.literal") ?? "z.unknown()");
+  } else if (Array.isArray(object.enum)) {
+    parts.push(convertEnum(object.enum, context));
   }
 
-  if (Array.isArray(object.enum)) {
-    const expression = convertEnum(object.enum, context);
-    return applyDefault(object.enum.includes(null) ? expression : applyNullable(expression, object), object, context);
+  const conditional = object.not !== undefined || object.if !== undefined;
+  if (composed || !parts.length) {
+    if (
+      object.type !== undefined ||
+      object.properties !== undefined ||
+      object.required !== undefined ||
+      object.additionalProperties !== undefined ||
+      (!parts.length && !conditional)
+    ) {
+      const { types, nullable } = normalizeType(object, context);
+      const typed = types.map((type) => convertTypedSchema(object, type, context));
+      let expression = typed.length === 1 ? typed[0]! : `z.union([${typed.join(", ")}])`;
+      if (nullable && (!composed || Array.isArray(object.type))) {
+        expression += ".nullable()";
+      }
+      parts.push(expression);
+    }
   }
-
-  const { types, nullable } = normalizeType(object, context);
-  let expression: string;
-
-  if (types.length > 1) {
-    expression = `z.union([${types.map((type) => convertTypedSchema(object, type, context)).join(", ")}])`;
-  } else {
-    const type = types[0];
-    expression = convertTypedSchema(object, type, context);
+  let expression = parts.length ? parts.reduce(intersection) : "z.unknown()";
+  if (object.type === undefined) {
+    // A constraint without a type applies only to values of its own kind.
+    expression = applyUntypedChecks(expression, object, context);
   }
-
-  if (nullable) {
-    expression += ".nullable()";
+  if (composed || (Array.isArray(object.enum) && !object.enum.includes(null)) || Object.hasOwn(object, "const")) {
+    expression = applyNullable(expression, object);
   }
-  expression = applyDefault(expression, object, context);
-  expression = applyConditional(expression, object, context);
+  if (object.not !== undefined) {
+    const forbidden = convertSchema(object.not, { ...context, path: `${context.path}/not`, inProperty: false });
+    expression = `z.unknown().refine((value) => !${forbidden}.safeParse(value).success, "Value matches a forbidden schema.").pipe(${expression})`;
+  }
+  return applyDefault(applyConditional(expression, object, context), object, context);
+}
+
+function intersection(left: string, right: string): string {
+  return `z.intersection(${left}, ${right})`;
+}
+
+function applyUntypedChecks(expression: string, schema: Record<string, unknown>, context: ConvertContext): string {
+  const groups = [
+    ["string", ["minLength", "maxLength", "pattern", "format"], 'typeof value !== "string"'],
+    [
+      "number",
+      ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"],
+      'typeof value !== "number"',
+    ],
+    ["array", ["items", "prefixItems", "minItems", "maxItems", "uniqueItems", "contains"], "!Array.isArray(value)"],
+    [
+      "object",
+      ["minProperties", "maxProperties", "dependentRequired", "dependentSchemas", "patternProperties", "propertyNames"],
+      '!value || typeof value !== "object" || Array.isArray(value)',
+    ],
+  ] as const;
+  for (const [type, keys, guard] of groups) {
+    if (!keys.some((key) => schema[key] !== undefined)) {
+      continue;
+    }
+    if (
+      type === "object" &&
+      (schema.properties !== undefined || schema.required !== undefined || schema.additionalProperties !== undefined)
+    ) {
+      continue;
+    }
+    const check = convertTypedSchema(
+      { items: context.dialect === "3.1" ? true : {}, additionalProperties: true, ...schema },
+      type,
+      context,
+    );
+    expression = `z.unknown().refine((value) => ${guard} || ${check}.safeParse(value).success).pipe(${expression})`;
+  }
   return expression;
 }
 
@@ -144,7 +195,7 @@ function normalizeType(
     return { types: ["object"], nullable: false };
   }
 
-  if (schema.additionalProperties !== undefined) {
+  if (schema.additionalProperties !== undefined || Array.isArray(schema.required)) {
     return { types: ["object"], nullable: false };
   }
 
@@ -517,7 +568,15 @@ export function schemaHasDefault(schema: unknown, context: ConvertContext): bool
 
 function convertObject(schema: Record<string, unknown>, context: ConvertContext): string {
   const properties = asRecord(schema.properties);
-  const propertyNames = Object.keys(properties ?? {}).sort();
+  const required = new Set(
+    Array.isArray(schema.required) ? schema.required.filter((item): item is string => typeof item === "string") : [],
+  );
+  // A required property need not have a declaration. Give it the schema for extra keys.
+  const missing = Array.from(required).filter((key) => !Object.hasOwn(properties ?? {}, key));
+  if (missing.length && schema.additionalProperties === false) {
+    return "z.never()";
+  }
+  const propertyNames = [...Object.keys(properties ?? {}), ...missing].sort();
 
   if (propertyNames.length === 0) {
     if (isSchemaObject(schema.additionalProperties)) {
@@ -541,21 +600,23 @@ function convertObject(schema: Record<string, unknown>, context: ConvertContext)
     }
   }
 
-  const required = new Set(
-    Array.isArray(schema.required) ? schema.required.filter((item): item is string => typeof item === "string") : [],
-  );
   // An explicit `additionalProperties: true` allows extra keys even under strictObjects.
   const strict =
     schema.additionalProperties === false || (context.options.strictObjects && schema.additionalProperties !== true);
   const base = strict ? "z.strictObject" : "z.object";
   const lines = [`${base}({`];
   for (const propertyName of propertyNames) {
-    const propertySchema = properties![propertyName];
-    let propertyExpression = convertSchema(propertySchema, {
-      ...context,
-      path: `${context.path}/properties/${escapePointer(propertyName)}`,
-      inProperty: true,
-    });
+    const propertySchema = Object.hasOwn(properties ?? {}, propertyName)
+      ? properties![propertyName]
+      : (schema.additionalProperties ?? true);
+    let propertyExpression =
+      propertySchema === true
+        ? "z.unknown()"
+        : convertSchema(propertySchema, {
+            ...context,
+            path: `${context.path}/properties/${escapePointer(propertyName)}`,
+            inProperty: true,
+          });
     // .optional() after .default() would widen the output type to `T | undefined` although parsing fills it in.
     if (!required.has(propertyName) && !schemaHasDefault(propertySchema, context)) {
       propertyExpression += ".optional()";
@@ -708,7 +769,7 @@ function normalizeTypeForSignature(schema: Record<string, unknown>): { types: st
 
 function signaturesDisjoint(left: BranchSignature, right: BranchSignature): boolean {
   if (left.kind === "type" && right.kind === "type") {
-    return left.value !== right.value;
+    return !typesOverlap(left.value, right.value);
   }
   const leftValues = signatureLiteralValues(left);
   const rightValues = signatureLiteralValues(right);
@@ -718,10 +779,10 @@ function signaturesDisjoint(left: BranchSignature, right: BranchSignature): bool
     );
   }
   if (leftValues && right.kind === "type") {
-    return leftValues.every((value) => literalType(value) !== right.value);
+    return leftValues.every((value) => !typesOverlap(literalType(value), right.value));
   }
   if (rightValues && left.kind === "type") {
-    return rightValues.every((value) => literalType(value) !== left.value);
+    return rightValues.every((value) => !typesOverlap(literalType(value), left.value));
   }
   return false;
 }
@@ -734,6 +795,10 @@ function signatureLiteralValues(signature: BranchSignature): unknown[] | undefin
     return signature.values;
   }
   return undefined;
+}
+
+function typesOverlap(left: string, right: string): boolean {
+  return left === right || (left === "number" && right === "integer") || (right === "number" && left === "integer");
 }
 
 function literalType(value: unknown): string {
@@ -750,6 +815,9 @@ function literalType(value: unknown): string {
 }
 
 function convertUnion(branches: unknown[], context: ConvertContext, keyword: "oneOf" | "anyOf"): string {
+  if (!branches.length) {
+    return "z.never()";
+  }
   const expressions = branches.map((branch, index) =>
     convertSchema(branch, { ...context, path: `${context.path}/${keyword}/${index}`, inProperty: false }),
   );
@@ -762,26 +830,29 @@ function convertUnion(branches: unknown[], context: ConvertContext, keyword: "on
 }
 
 function convertAllOf(branches: unknown[], context: ConvertContext): string {
+  if (!branches.length) {
+    return "z.unknown()";
+  }
   const objectBranches = branches
     .map((branch) => asRecord(branch))
     .filter((branch): branch is Record<string, unknown> => !!branch);
-  if (objectBranches.length === branches.length && objectBranches.every(isObjectLikeBranch)) {
-    const merged: Record<string, unknown> = { type: "object", properties: {}, required: [] };
+  if (
+    objectBranches.length === branches.length &&
+    objectBranches.every(
+      (branch) =>
+        isObjectLikeBranch(branch) &&
+        Object.keys(branch).every(
+          (key) => ["type", "properties", "required"].includes(key) || annotationKeywords.has(key),
+        ),
+    )
+  ) {
+    const merged: Record<string, unknown> = { type: "object", properties: Object.create(null), required: [] };
     const properties = merged.properties as Record<string, unknown>;
     const required = merged.required as string[];
-    for (const [index, branch] of objectBranches.entries()) {
+    for (const branch of objectBranches) {
       const branchProperties = asRecord(branch.properties) ?? {};
       for (const [key, value] of Object.entries(branchProperties)) {
-        if (properties[key] !== undefined) {
-          addDiagnostic(
-            context,
-            "unsupported.composition.conflict",
-            `allOf property "${key}" is defined by multiple branches.`,
-            `${context.path}/allOf/${index}/properties/${escapePointer(key)}`,
-          );
-        } else {
-          properties[key] = value;
-        }
+        properties[key] = properties[key] === undefined ? value : { allOf: [properties[key], value] };
       }
       if (Array.isArray(branch.required)) {
         for (const item of branch.required) {
@@ -797,7 +868,7 @@ function convertAllOf(branches: unknown[], context: ConvertContext): string {
   const expressions = branches.map((branch, index) =>
     convertSchema(branch, { ...context, path: `${context.path}/allOf/${index}`, inProperty: false }),
   );
-  return expressions.reduce((left, right) => `z.intersection(${left}, ${right})`);
+  return expressions.reduce(intersection);
 }
 
 function isObjectLikeBranch(schema: Record<string, unknown>): boolean {
@@ -815,6 +886,10 @@ const annotationKeywords = new Set([
   "readOnly",
   "writeOnly",
   "$comment",
+  "$anchor",
+  "$defs",
+  "$id",
+  "$schema",
   "externalDocs",
 ]);
 
@@ -1014,7 +1089,16 @@ function refTargetSchema(ref: string, context: ConvertContext): Record<string, u
 
 function refExpression(ref: string, context: ConvertContext): string {
   if (!ref.startsWith(schemaRefPrefix)) {
-    addDiagnostic(context, "unsupported.externalRef", "External references are not supported.", `${context.path}/$ref`);
+    if (ref.startsWith("#") && context.dialect === "3.1") {
+      addDiagnostic(context, "invalid.ref", `Unresolved local reference "${ref}".`, `${context.path}/$ref`);
+    } else {
+      addDiagnostic(
+        context,
+        "unsupported.externalRef",
+        "External references are not supported.",
+        `${context.path}/$ref`,
+      );
+    }
     return "z.unknown()";
   }
 

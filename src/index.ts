@@ -24,6 +24,7 @@ import { convertMcpFunctions, mcpWorkerLines } from "./mcp.js";
 import { mcpHelperCode } from "./mcp-helper.js";
 import { mcpOauthLines } from "./mcp-oauth.js";
 import { convertOperations } from "./operations.js";
+import { hoistReferences } from "./references.js";
 import { routeHelperCode } from "./route-helper.js";
 import { componentHasCycle, convertSchema, findCycleEdges } from "./schema.js";
 import { convertServerFunctions } from "./server.js";
@@ -77,7 +78,9 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
   const resolved = resolveOptions(options);
   const diagnostics: ConversionDiagnostic[] = [];
   const rawDocument = asRecord(document);
-  const documentObject = rawDocument ? filterDocument(rawDocument, resolved, diagnostics) : undefined;
+  const documentObject = rawDocument
+    ? filterDocument(hoistReferences(rawDocument, diagnostics), resolved, diagnostics)
+    : undefined;
   const dialect = openApiDialect(documentObject?.openapi);
   const helpers = new Set<HelperName>();
   const customFormatsUsed = new Set<string>();

@@ -595,7 +595,7 @@ OpenAPI document surfaces:
 | --- | --- | --- |
 | OpenAPI 3.0.x, 3.1.x and 3.2.x documents | exact | `openapi` must start with `3.0.`, `3.1.` or `3.2.`. 3.2 uses the 3.1 schema dialect; its `query` method, `additionalOperations` and streamed `itemSchema` content are skipped with a warning. |
 | `components.schemas` | exact/helper-backed | Generates named Zod schema exports and inferred types. |
-| Local schema `$ref` | exact | Local component refs are resolved to generated symbols. |
+| Local schema `$ref` | exact | Local JSON Pointers (including deep targets and `$defs`) and document-wide `$anchor` names resolve to generated symbols. Nested `$id` scopes and `$dynamicRef` are outside this support. |
 | Keywords beside `$ref` | exact (3.1)/ignored (3.0) | In 3.1, `description` and `default` apply, constraints (`maxLength`, `minimum`, `pattern`...) become `.check(...)`, and `properties`/`required` merge with the target; annotations are ignored. On a lazy (recursive) or transformed target, a `.check()` constraint validates but is missing from `z.toJSONSchema`. In 3.0 they are ignored, as the spec says, with an `unsupported.refSibling` warning. |
 | External `$ref` | unsupported | No filesystem or network reference loading. |
 | `paths` and operations | exact | Generates operation exports and optional aggregate `routes`. |
@@ -625,11 +625,12 @@ JSON Schema and OpenAPI schema keywords:
 | `format` for common strings | exact/unsupported | Known formats use Zod helpers; unknown formats are diagnosed. |
 | `format` registered via `customFormats` | helper-backed | Emits a call to a consumer-supplied function; consumer owns validation/normalization and any runtime dependency. |
 | String, number, array, and object bounds | exact | Uses native Zod checks where available. |
-| `allOf`, `anyOf`, `oneOf` | exact/helper-backed | Uses intersections, unions, object merging, or exact-one helper depending on shape. |
+| `allOf`, `anyOf`, `oneOf` | exact/helper-backed | Validates sibling constraints as well as branches. Overlapping `oneOf` branches require exactly one match. |
 | Recursive schemas | exact | Uses cycle handling where needed. |
 | `propertyNames`, `patternProperties` | helper-backed | Uses generated refinements. |
 | `contains`, `minContains`, `maxContains` | helper-backed | Uses generated refinements. |
-| `if`, `then`, `else` | helper-backed | Supported for independently representable branches. |
+| `if`, `then`, `else`, `not` | helper-backed | Tests the original input, including branches that specify only `required`. These checks do not refine the inferred TypeScript type. |
+| Boolean schemas (3.1+) | exact | `true` accepts any value and `false` rejects every value. |
 | `dependentRequired`, `dependentSchemas` | helper-backed | Uses generated object refinements. |
 | `unevaluatedProperties`, `unevaluatedItems` | unsupported | Requires full JSON Schema evaluation state. |
 | Complex discriminator mappings | unsupported | Diagnosed when behavior cannot be represented safely. |

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
+## 0.10.0
+
+### Breaking changes
+
+- Regenerate validators. Composition siblings, overlapping `oneOf` numbers, undeclared required keys, `not`, boolean schemas and conditional branches now reject previously accepted inputs.
+- Local anchors, `$defs` and deep schema pointers now resolve to named validators, including recursive targets.
+
 ## 0.9.0
 
 Breaking:
