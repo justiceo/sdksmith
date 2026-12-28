@@ -10,6 +10,7 @@ This project follows semantic versioning. Patch releases contain compatible bug 
 
 - Regenerate validators. Composition siblings, overlapping `oneOf` numbers, undeclared required keys, `not`, boolean schemas and conditional branches now reject previously accepted inputs.
 - Local anchors, `$defs` and deep schema pointers now resolve to named validators, including recursive targets.
+- Tuple prefix positions beyond `minItems` are optional. Bounded tuples with `items: false` compile and forbid extra elements.
 
 ### Added
 

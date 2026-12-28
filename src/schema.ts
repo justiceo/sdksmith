@@ -74,17 +74,39 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
   }
 
   const parts: string[] = [];
+  const assertions: string[] = [];
   for (const keyword of ["oneOf", "anyOf", "allOf"] as const) {
     const branches = object[keyword];
-    if (Array.isArray(branches)) {
-      parts.push(
-        keyword === "allOf"
-          ? convertAllOf(branches, context)
-          : convertUnion(branches, context, keyword, object.discriminator),
-      );
+    if (!Array.isArray(branches)) {
+      continue;
+    }
+    // A branch that only checks keys declared by its parent must not return the original
+    // field values. Intersecting them with transformed values can make Zod throw.
+    const properties = asRecord(object.properties);
+    const checksOnly =
+      properties &&
+      branches.length > 0 &&
+      branches.every((branch) => {
+        const member = asRecord(branch);
+        return (
+          member &&
+          Array.isArray(member.required) &&
+          member.required.every((key) => typeof key === "string" && Object.hasOwn(properties, key)) &&
+          Object.keys(member).every((key) => key === "required" || (key === "type" && member.type === "object"))
+        );
+      });
+    const branchContext = checksOnly ? predicateContext(context) : context;
+    const part =
+      keyword === "allOf"
+        ? convertAllOf(branches, branchContext)
+        : convertUnion(branches, branchContext, keyword, object.discriminator);
+    if (checksOnly) {
+      assertions.push(part);
+    } else {
+      parts.push(part);
     }
   }
-  const composed = parts.length > 0;
+  const composed = parts.length > 0 || assertions.length > 0;
   if (Object.hasOwn(object, "const")) {
     parts.push(literalExpression(object.const, context, "unsafe.literal") ?? "z.unknown()");
   } else if (Array.isArray(object.enum)) {
@@ -93,24 +115,35 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
   }
 
   const conditional = object.not !== undefined || object.if !== undefined;
-  if (composed || !parts.length) {
-    if (
-      object.type !== undefined ||
+  if (
+    composed &&
+    object.type === "object" &&
+    !object.properties &&
+    !object.required &&
+    object.additionalProperties === undefined
+  ) {
+    // The branches supply the shape. Checking the raw record separately preserves their transforms.
+    assertions.push(applyObjectConstraints("z.record(z.string(), z.unknown())", object, context));
+  } else if (
+    (composed || !parts.length) &&
+    (object.type !== undefined ||
       object.properties !== undefined ||
       object.required !== undefined ||
       object.additionalProperties !== undefined ||
-      (!parts.length && !conditional)
-    ) {
-      const { types, nullable } = normalizeType(object, context);
-      const typed = types.map((type) => convertTypedSchema(object, type, context));
-      let expression = typed.length === 1 ? typed[0]! : `z.union([${typed.join(", ")}])`;
-      if (nullable && (!composed || Array.isArray(object.type))) {
-        expression += ".nullable()";
-      }
-      parts.push(expression);
+      (!parts.length && !conditional))
+  ) {
+    const { types, nullable } = normalizeType(object, context);
+    const typed = types.map((type) => convertTypedSchema(object, type, context));
+    let expression = typed.length === 1 ? typed[0]! : `z.union([${typed.join(", ")}])`;
+    if (nullable && (!composed || Array.isArray(object.type))) {
+      expression += ".nullable()";
     }
+    parts.push(expression);
   }
   let expression = parts.length ? parts.reduce(intersection) : "z.unknown()";
+  for (const assertion of assertions) {
+    expression = `z.unknown().refine((value) => ${assertion}.safeParse(value).success, "Value failed a composition constraint.").pipe(${expression})`;
+  }
   if (object.type === undefined) {
     // A constraint without a type applies only to values of its own kind.
     expression = applyUntypedChecks(expression, object, context);
@@ -119,7 +152,11 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
     expression = applyNullable(expression, object);
   }
   if (object.not !== undefined) {
-    const forbidden = convertSchema(object.not, { ...context, path: `${context.path}/not`, inProperty: false });
+    const forbidden = convertSchema(object.not, {
+      ...predicateContext(context),
+      path: `${context.path}/not`,
+      inProperty: false,
+    });
     expression = `z.unknown().refine((value) => !${forbidden}.safeParse(value).success, "Value matches a forbidden schema.").pipe(${expression})`;
   }
   return applyDefault(applyConditional(expression, object, context), object, context);
@@ -562,13 +599,19 @@ function convertNumber(base: string, schema: Record<string, unknown>, context: C
 
 function convertArray(schema: Record<string, unknown>, context: ConvertContext): string {
   if (Array.isArray(schema.prefixItems)) {
-    const tupleItems = schema.prefixItems.map((item, index) =>
-      convertSchema(item, { ...context, path: `${context.path}/prefixItems/${index}`, inProperty: false }),
-    );
+    const requiredCount = isFiniteNumber(schema.minItems) ? schema.minItems : 0;
+    const tupleItems = schema.prefixItems.map((item, index) => {
+      const member = convertSchema(item, {
+        ...context,
+        path: `${context.path}/prefixItems/${index}`,
+        inProperty: false,
+      });
+      return index < requiredCount ? member : `${member}.optional()`;
+    });
     const rest =
-      schema.items === undefined
+      schema.items === false
         ? undefined
-        : convertSchema(schema.items, { ...context, path: `${context.path}/items`, inProperty: false });
+        : convertSchema(schema.items ?? true, { ...context, path: `${context.path}/items`, inProperty: false });
     let expression =
       rest === undefined ? `z.tuple([${tupleItems.join(", ")}])` : `z.tuple([${tupleItems.join(", ")}], ${rest})`;
     expression = applyArrayConstraints(expression, schema, context);
@@ -590,11 +633,13 @@ function convertArray(schema: Record<string, unknown>, context: ConvertContext):
 function applyArrayConstraints(expression: string, schema: Record<string, unknown>, context: ConvertContext): string {
   if (isFiniteNumber(schema.minItems)) {
     const message = errorMessageFor(schema, "minItems");
-    expression += message ? `.min(${schema.minItems}, ${JSON.stringify(message)})` : `.min(${schema.minItems})`;
+    const argument = `${schema.minItems}${message ? `, ${JSON.stringify(message)}` : ""}`;
+    expression += Array.isArray(schema.prefixItems) ? `.check(z.minLength(${argument}))` : `.min(${argument})`;
   }
   if (isFiniteNumber(schema.maxItems)) {
     const message = errorMessageFor(schema, "maxItems");
-    expression += message ? `.max(${schema.maxItems}, ${JSON.stringify(message)})` : `.max(${schema.maxItems})`;
+    const argument = `${schema.maxItems}${message ? `, ${JSON.stringify(message)}` : ""}`;
+    expression += Array.isArray(schema.prefixItems) ? `.check(z.maxLength(${argument}))` : `.max(${argument})`;
   }
   if (schema.uniqueItems === true) {
     context.helpers.add("uniqueItems");
@@ -1022,8 +1067,6 @@ const annotationKeywords = new Set([
   "readOnly",
   "writeOnly",
   "$comment",
-  "unevaluatedProperties",
-  "unevaluatedItems",
   "$anchor",
   "$defs",
   "$id",
@@ -1050,7 +1093,13 @@ const refCheckKeywords = new Set([
 
 function convertRef(ref: string, schema: Record<string, unknown>, context: ConvertContext): string {
   const siblings = Object.keys(schema).filter(
-    (key) => key !== "$ref" && key !== "nullable" && !key.startsWith("x-") && !annotationKeywords.has(key),
+    (key) =>
+      key !== "$ref" &&
+      key !== "nullable" &&
+      key !== "unevaluatedProperties" &&
+      key !== "unevaluatedItems" &&
+      !key.startsWith("x-") &&
+      !annotationKeywords.has(key),
   );
   // OpenAPI 3.0 says keywords beside $ref are ignored; 3.1 (JSON Schema 2020-12) applies them.
   if (context.dialect !== "3.1") {
@@ -1412,10 +1461,18 @@ function applyDefault(expression: string, schema: Record<string, unknown>, conte
   return `${expression}.default(${literal})`;
 }
 
+// Predicates see the whole input. Sibling keys are allowed unless explicitly forbidden.
+function predicateContext(context: ConvertContext): ConvertContext {
+  return context.options.strictObjects
+    ? { ...context, options: { ...context.options, strictObjects: false } }
+    : context;
+}
+
 function applyConditional(expression: string, schema: Record<string, unknown>, context: ConvertContext): string {
   if (schema.if === undefined) {
     return expression;
   }
+  context = predicateContext(context);
   context.helpers.add("conditional");
   const ifSchema = convertSchema(schema.if, {
     ...context,

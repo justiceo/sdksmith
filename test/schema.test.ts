@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { generated } from "./generated.js";
+import { generated, compileGenerated } from "./generated.js";
 
 function spec(schemas: Record<string, unknown>) {
   return { openapi: "3.1.0", paths: {}, components: { schemas } };
@@ -95,4 +95,49 @@ it("hoists recursive anchors and escaped deep pointers before filtering without 
   expect(TreeSchema.parse({ id: 1, child: { id: 2 } })).toEqual({ id: 1, child: { id: 2 } });
   expect(TreeSchema.safeParse({ id: 1, child: { id: "2" } }).success).toBe(false);
   expect(doc).toEqual(before);
+});
+
+it("keeps transformed fields when combining object checks, including in strict mode", async () => {
+  const properties = { name: { type: "string", "x-trim": true }, alias: { type: "string" } };
+  const doc = spec({
+    Typed: { type: "object", anyOf: [{ type: "object", properties, required: ["name"] }] },
+    Choice: { type: "object", properties, oneOf: [{ required: ["name"] }, { required: ["alias"] }] },
+    Conditional: {
+      type: "object",
+      properties,
+      if: { required: ["name"] },
+      then: { required: ["alias"] },
+      not: { properties: { name: { const: "banned" } }, required: ["name"] },
+    },
+  });
+  for (const strictObjects of [true, false]) {
+    const { TypedSchema, ChoiceSchema, ConditionalSchema } = await generated(doc, { strictObjects });
+    for (const schema of [TypedSchema, ChoiceSchema]) {
+      expect(schema.parse({ name: "  user " })).toEqual({ name: "user" });
+    }
+    expect(ChoiceSchema.safeParse({ name: "a", alias: "b" }).success).toBe(false);
+    expect(ConditionalSchema.safeParse({ name: "a" }).success).toBe(false);
+    expect(ConditionalSchema.safeParse({ name: "banned", alias: "b" }).success).toBe(false);
+    expect(ConditionalSchema.parse({ name: "a", alias: "b" })).toEqual({ name: "a", alias: "b" });
+  }
+  await compileGenerated(doc, {}, 'import {ChoiceSchema} from "./api/schema"; ChoiceSchema.parse({name:"a"});');
+});
+
+it("compiles bounded tuples with optional prefix items and a forbidden rest", async () => {
+  const doc = spec({
+    Pair: {
+      type: "array",
+      prefixItems: [{ type: "string" }, { type: "integer" }],
+      items: false,
+      minItems: 1,
+      maxItems: 2,
+    },
+  });
+  const { PairSchema } = await generated(doc);
+  expect(PairSchema.parse(["a"])).toEqual(["a"]);
+  expect(PairSchema.parse(["a", 2])).toEqual(["a", 2]);
+  for (const input of [[], ["a", null], ["a", 2, 3]]) {
+    expect(PairSchema.safeParse(input).success).toBe(false);
+  }
+  await compileGenerated(doc, {}, 'import type {Pair} from "./api/schema";const pair:Pair=["a"];');
 });

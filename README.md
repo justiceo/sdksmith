@@ -682,6 +682,7 @@ JSON Schema and OpenAPI schema keywords:
 | `allOf`, `anyOf`, `oneOf` | exact/helper-backed | Validates sibling constraints as well as branches. Overlapping `oneOf` branches require exactly one match. |
 | Recursive schemas | exact | Uses cycle handling where needed. |
 | `propertyNames`, `patternProperties` | helper-backed | Uses generated refinements. |
+| `prefixItems` | exact | Tuple positions beyond `minItems` are optional and `items: false` forbids a rest element. |
 | `contains`, `minContains`, `maxContains` | helper-backed | Uses generated refinements. |
 | `if`, `then`, `else`, `not` | helper-backed | Tests the original input, including branches that specify only `required`. These checks do not refine the inferred TypeScript type. |
 | Boolean schemas (3.1+) | exact | `true` accepts any value and `false` rejects every value. |

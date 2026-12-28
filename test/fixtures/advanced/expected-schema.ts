@@ -113,7 +113,7 @@ export const DependentSchemaSchema = /* @__PURE__ */ (() => (z.object({
 })]]))))();
 export type Dependent = z.infer<typeof DependentSchemaSchema>;
 
-export const FlexibleTupleSchema = /* @__PURE__ */ (() => (z.tuple([z.string(), z.int()], z.boolean())))();
+export const FlexibleTupleSchema = /* @__PURE__ */ (() => (z.tuple([z.string().optional(), z.int().optional()], z.boolean())))();
 export type FlexibleTuple = z.infer<typeof FlexibleTupleSchema>;
 
 export const PatternedMapSchema = /* @__PURE__ */ (() => (z.record(z.string(), z.unknown()).refine((value) => Object.keys(value).length >= 1, { message: "Expected at least 1 properties." }).refine((value) => Object.keys(value).length <= 3, { message: "Expected at most 3 properties." }).superRefine((value, ctx) => __sdksmithPropertyNames(value, ctx, z.string().regex(new RegExp("^[a-z-]+$")))).superRefine((value, ctx) => __sdksmithPatternProperties(value, ctx, [[new RegExp("^x-"), z.int()]])).superRefine((value, ctx) => __sdksmithDependentRequired(value, ctx, {
