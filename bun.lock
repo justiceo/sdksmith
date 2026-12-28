@@ -9,14 +9,19 @@
       },
       "devDependencies": {
         "@biomejs/biome": "^2.6.11",
+        "@marcbachmann/cel-js": "^8.0.1",
         "@types/node": "^24.19.5",
         "knip": "^6.56.2",
         "typescript": "^5.9.3",
         "zod": "^4.6.7",
       },
       "peerDependencies": {
+        "@marcbachmann/cel-js": "^8.0.1",
         "zod": "^4.1.12",
       },
+      "optionalPeers": [
+        "@marcbachmann/cel-js",
+      ],
     },
   },
   "packages": {
@@ -47,6 +52,8 @@
     "@emnapi/runtime": ["@emnapi/runtime@2.0.0-beta.3", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-ayb/PyyLzpwRyFVxeC0uoEHu59QlB1iWGcGsOpXQcaB/Dc+uGfBmNmpCHp3HmTT0t8lSsMmg3j7+tdJW/TlHjQ=="],
 
     "@emnapi/wasi-threads": ["@emnapi/wasi-threads@2.2.0", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw=="],
+
+    "@marcbachmann/cel-js": ["@marcbachmann/cel-js@8.0.1", "", { "bin": { "cel-evaluate": "bin/cel-evaluate.js" } }, "sha512-/NKNKHujT17NfCPTSI1tFhuCnwDoGw9SI0Xo6JkDiin4S3EqRXpMkiO9GyALgo9djPfK4b+kYYCl0H4CaF2mug=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.7", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3", "@emnapi/runtime": "^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3" } }, "sha512-zJccwplOAbgfZju95IUHazLnx9RAPtPN2YGJXI6UbrgeaR9QfPjGrQL6ERkSAtnVCA4Q+83ApGyaX5zdpCaKkQ=="],
 

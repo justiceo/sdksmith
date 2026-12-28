@@ -54,6 +54,7 @@ export type ResolvedOptions = Required<ConvertOpenApiToZodOptions>;
 export type SchemaMap = Record<string, unknown>;
 export type SchemaDialect = "3.0" | "3.1" | "unknown";
 export type HelperName =
+  | "cel"
   | "literal"
   | "oneOf"
   | "discriminator"

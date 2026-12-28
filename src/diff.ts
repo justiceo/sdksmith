@@ -198,7 +198,7 @@ function compareOperation(state: DiffState, before: OperationEntry, after: Opera
 function annotationsDiffer(before: Json, after: Json): boolean {
   const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
   for (const key of keys) {
-    if ((annotationKeys.has(key) || key.startsWith("x-")) && !jsonEqual(before[key], after[key])) {
+    if (isAnnotationKey(key) && !jsonEqual(before[key], after[key])) {
       return true;
     }
   }
@@ -525,7 +525,7 @@ function compareSecurity(state: DiffState, before: OperationEntry, after: Operat
 const anySchema: Json = {};
 
 function isAnnotationKey(key: string): boolean {
-  return annotationKeys.has(key) || key.startsWith("x-");
+  return annotationKeys.has(key) || (key.startsWith("x-") && key !== "x-validations");
 }
 
 function isNullSchema(document: Json, value: unknown): boolean {
@@ -583,6 +583,9 @@ function locate(document: Json, side: SchemaSide): Located {
 
 function mergeSchemas(state: DiffState, base: Json, extra: Json): Json {
   const merged: Json = { ...base, ...extra };
+  if (Array.isArray(base["x-validations"]) && Array.isArray(extra["x-validations"])) {
+    merged["x-validations"] = [...base["x-validations"], ...extra["x-validations"]];
+  }
   const baseProperties = asRecord(base.properties);
   const extraProperties = asRecord(extra.properties);
   if (baseProperties && extraProperties) {
@@ -888,6 +891,26 @@ function compareConstraints(state: DiffState, direction: Direction, was: Json, n
     if (!jsonEqual(was[keyword], now[keyword])) {
       report(keyword, now[keyword] === undefined ? -1 : 1);
     }
+  }
+  const rules = (schema: Json): Set<string> =>
+    new Set(
+      (Array.isArray(schema["x-validations"]) ? schema["x-validations"] : []).map((item) =>
+        String(asRecord(item)?.rule),
+      ),
+    );
+  const beforeRules = rules(was);
+  const afterRules = rules(now);
+  if ([...afterRules].some((rule) => !beforeRules.has(rule))) {
+    report("x-validations", 1);
+  } else if ([...beforeRules].some((rule) => !afterRules.has(rule))) {
+    report("x-validations", -1);
+  } else if (!jsonEqual(was["x-validations"], now["x-validations"])) {
+    compatible(
+      state,
+      "documentation.changed",
+      pointerTo(path, "x-validations"),
+      "Validation messages or order changed.",
+    );
   }
   report("uniqueItems", Number(now.uniqueItems === true) - Number(was.uniqueItems === true));
   if (was.format !== now.format) {

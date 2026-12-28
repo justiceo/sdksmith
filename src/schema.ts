@@ -1,3 +1,4 @@
+import { applyCel } from "./cel.js";
 import { type ConvertContext, MAX_SCHEMA_DEPTH, type SchemaMap } from "./core.js";
 import { diagnostic } from "./diagnostics.js";
 import {
@@ -30,7 +31,7 @@ export function convertSchema(schema: unknown, context: ConvertContext): string 
     const object = asRecord(schema);
     const extension = object ? context.names.enums?.get(object) : undefined;
     return describeExpression(
-      applyUnevaluated(convertSchemaInner(schema, context), object, context),
+      applyCel(applyUnevaluated(convertSchemaInner(schema, context), object, context), object, context),
       extension?.description ?? object?.description,
       context.options,
     );

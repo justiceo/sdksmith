@@ -594,6 +594,7 @@ z.string().transform((value, ctx) => domainNameFormat(value, ctx, { "rejectSubdo
 | `x-internal: true` | path item, operation, parameter, component schema, property | `includeInternal: false` or `--exclude-internal` removes these. A remaining reference to a removed schema is an error. |
 | `x-logo`, `x-tags` | info | `openApiMetadata.info.logo` and `.tags`. The logo URL also supplies the MCP server icon. |
 | `x-tags` | component schema | `schemaTags` maps schema names to documentation tags. `includeTags` also retains these schemas and their dependencies. |
+| `x-validations` | schema | CEL rules become Zod refinements. Requires the optional `@marcbachmann/cel-js` peer. |
 | `x-trim` | string schema | Trims the string before other checks (`.trim()`). |
 | `x-format-options` | string schema with a custom format | A JSON-safe object passed to the format's function. See [Custom string formats](#custom-string-formats). |
 | `x-error-message` | string or array schema | Custom Zod error messages. A string applies to `minLength`, `minItems` and `format` (the common "required" case); an object keyed by keyword (`minLength`, `maxLength`, `pattern`, `format`, `minItems`, `maxItems`) sets each one. |
@@ -605,6 +606,25 @@ name:
   maxLength: 60
   x-error-message: { minLength: Enter a name., maxLength: Keep it under 60 characters. }
 ```
+
+### CEL validation rules
+
+Install `@marcbachmann/cel-js@8` in the generator and the application that runs these validators (Node 20.19+ or Bun). Only schemas using rules need the evaluator. The multi-file client with `clientValidation: "none"` imports no validators.
+
+```yaml
+type: object
+required: [min, max]
+properties:
+  min: { type: integer }
+  max: { type: integer }
+x-validations:
+  - rule: self.min + 1 <= self.max
+    message: Invalid range
+    messageExpression: "'max must be greater than ' + string(self.min)"
+    fieldPath: .max
+```
+
+Rules run against the parsed value as `self`. Integer fields become BigInts for CEL arithmetic only. A false result, non-boolean result or evaluation error fails validation. A nonempty string from `messageExpression` overrides `message`. Invalid syntax is a generation error. Rules using `oldSelf` or Kubernetes-specific functions such as `isSorted` and `url` are skipped with a diagnostic. Diff treats new and changed request rules as tighter constraints.
 
 ## Support Matrix
 
@@ -665,6 +685,7 @@ JSON Schema and OpenAPI schema keywords:
 | `contains`, `minContains`, `maxContains` | helper-backed | Uses generated refinements. |
 | `if`, `then`, `else`, `not` | helper-backed | Tests the original input, including branches that specify only `required`. These checks do not refine the inferred TypeScript type. |
 | Boolean schemas (3.1+) | exact | `true` accepts any value and `false` rejects every value. |
+| `x-validations` | helper-backed | CEL refinements support messages, message expressions and field paths. See [CEL validation rules](#cel-validation-rules). |
 | `dependentRequired`, `dependentSchemas` | helper-backed | Uses generated object refinements. |
 | `unevaluatedProperties: false` | helper-backed | Rejects extra keys when the evaluated names are static, including through `$ref` and `allOf`. Dynamic sets and `unevaluatedItems` still produce warnings. |
 | `discriminator`, `defaultMapping` | helper-backed | Dispatches `oneOf` and `anyOf` by explicit mappings, component names or branch literals. A default branch handles missing and unknown values. Unresolvable dispatch warns and falls back to ordinary validation. |

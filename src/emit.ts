@@ -1,3 +1,4 @@
+import { celHelperCode } from "./cel-helper.js";
 import type { CustomFormat, HelperName, NameMaps, ResolvedOptions } from "./core.js";
 import type { ConversionDiagnostic } from "./diagnostics.js";
 
@@ -66,6 +67,9 @@ export function requirementSchemeNames(security: Iterable<unknown>): Set<string>
 export function helperCode(helpers: Set<HelperName>, exported = false): string[] {
   const lines: string[] = [];
   const keyword = exported ? "export const" : "const";
+  if (helpers.has("cel")) {
+    lines.push(...celHelperCode(keyword));
+  }
   const needsStableJson = helpers.has("uniqueItems") || helpers.has("literal");
   if (needsStableJson) {
     lines.push(

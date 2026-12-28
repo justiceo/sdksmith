@@ -18,6 +18,7 @@ This project follows semantic versioning. Patch releases contain compatible bug 
 - OpenAPI 3.2 QUERY, custom operations, whole query strings, reusable media, tag hierarchies, server names, `$self` and OAuth device metadata.
 - Discriminator dispatch with `defaultMapping` and field errors from the selected branch.
 - Typed streaming responses for SSE, JSON Lines and JSON sequences. Clients validate incrementally and cancel on early return. MCP warns and skips stream-only operations.
+- Optional CEL evaluation for `x-validations`, including custom issue messages and paths, schema-aware integer conversion and constraint diffs. Install `@marcbachmann/cel-js@8` when using these rules.
 
 ## 0.9.0
 
