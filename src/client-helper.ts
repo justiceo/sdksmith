@@ -1,3 +1,4 @@
+import { fixedMethodPattern } from "./core.js";
 // Runtime source for api/client.ts. Without validation nothing is parsed, so bodies get their schemas' input type.
 export function clientHelperCode(validation: "full" | "none" = "full"): string[] {
   const bodyType = validation === "full" ? "z.output" : "z.input";
@@ -66,7 +67,7 @@ export function clientHelperCode(validation: "full" | "none" = "full"): string[]
     "  responses?: Record<string, unknown>;",
     "  statuses?: readonly string[];",
     "};",
-    "type ClientSerialization = { in: string; name: string; style?: string; explode?: boolean };",
+    "type ClientSerialization = { in: string; name: string; style?: string; explode?: boolean; contentType?: string };",
     "",
     "export class ClientError extends Error {",
     "  readonly status: number;",
@@ -100,6 +101,9 @@ export function clientHelperCode(validation: "full" | "none" = "full"): string[]
     "  const searchParams = new URLSearchParams();",
     "  const query = (input.query ?? {}) as Record<string, unknown>;",
     "  const serialization = (operation.request.serialization as ClientSerialization[] | undefined) ?? [];",
+    '  if (serialization.some(item => item.in === "querystring" && item.contentType === "application/json")) {',
+    '    return base + pathPart + (input.query === undefined ? "" : "?" + encodeURIComponent(JSON.stringify(input.query)));',
+    "  }",
     "  for (const [key, value] of Object.entries(query)) {",
     "    if (value === undefined) continue;",
     '    const meta = serialization.find((item) => item.in === "query" && item.name === key);',
@@ -205,7 +209,7 @@ export function clientHelperCode(validation: "full" | "none" = "full"): string[]
     "  const hasBody = rawInput.body !== undefined;",
     "  const headers = await clientBuildHeaders(config, operation, rawInput, options, hasBody);",
     "  const init: RequestInit = {",
-    "    method: operation.method.toUpperCase(),",
+    `    method: ${fixedMethodPattern}.test(operation.method) ? operation.method.toUpperCase() : operation.method,`,
     "    body: hasBody ? JSON.stringify(rawInput.body) : undefined,",
     "    signal: options?.signal,",
     "  };",

@@ -2,12 +2,20 @@
 
 import * as z from "zod";
 
-export const __sdksmithOneOf = (value: unknown, ctx: z.core.$RefinementCtx, schemas: z.ZodType[]): void => {
-  let matches = 0;
-  for (const schema of schemas) {
-    if (schema.safeParse(value).success) matches += 1;
-  }
-  if (matches !== 1) ctx.addIssue({ code: "custom", message: "Expected exactly one schema to match." });
+export const __sdksmithDiscriminator = <const S extends readonly z.ZodType[]>(key: string, branches: S, entries: [string, number][], fallback?: number): z.ZodType<z.output<S[number]>, z.input<S[number]>> => {
+  const table = new Map(entries);
+  return z.transform((value: z.input<S[number]>, ctx) => {
+    const tag = value && typeof value === "object" && Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined;
+    const index = (tag === undefined ? undefined : table.get(String(tag))) ?? fallback;
+    if (index === undefined) {
+      ctx.addIssue({ code: "custom", path: [key], message: "Missing or unknown discriminator." });
+      return z.NEVER;
+    }
+    const parsed = branches[index]!.safeParse(value);
+    if (parsed.success) return parsed.data as z.output<S[number]>;
+    for (const issue of parsed.error.issues) ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });
+    return z.NEVER;
+  });
 };
 
 export const openApiMetadata = {
@@ -18,7 +26,7 @@ export const openApiMetadata = {
   openapi: "3.1.0",
 } as const;
 
-export const EventSchema = /* @__PURE__ */ (() => (z.unknown().superRefine((value, ctx) => __sdksmithOneOf(value, ctx, [z.lazy(() => UserCreatedEventSchema), z.lazy(() => UserDeletedEventSchema)])).pipe(z.union([z.lazy(() => UserCreatedEventSchema), z.lazy(() => UserDeletedEventSchema)]))))();
+export const EventSchema = /* @__PURE__ */ (() => (__sdksmithDiscriminator("type", [z.lazy(() => UserCreatedEventSchema), z.lazy(() => UserDeletedEventSchema)], [["user.created",0],["UserCreatedEvent",0],["user.deleted",1],["UserDeletedEvent",1]], undefined)))();
 export type Event = z.infer<typeof EventSchema>;
 
 export const SearchResultSchema = /* @__PURE__ */ (() => (z.union([z.lazy(() => UserCreatedEventSchema), z.object({

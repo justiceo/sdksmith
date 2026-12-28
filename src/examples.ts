@@ -40,6 +40,14 @@ function requestExample(entry: OperationEntry, context: ExampleContext): Record<
       continue;
     }
     const container = parameterContainers[parameter.in];
+    if (parameter.in === "querystring") {
+      const media = Object.values(asRecord(parameter.content) ?? {})[0];
+      const value = asRecord(explicitExample(parameter) ?? mediaExample(asRecord(media), context));
+      for (const [key, field] of Object.entries(value ?? {})) {
+        merged.set(`query:${key}`, { container: "query", name: key, value: field });
+      }
+      continue;
+    }
     if (!container) {
       continue;
     }

@@ -54,11 +54,11 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
     return convertRef(ref, object, context);
   }
 
-  if (object.discriminator !== undefined) {
+  if (object.discriminator !== undefined && !Array.isArray(object.oneOf) && !Array.isArray(object.anyOf)) {
     addDiagnostic(
       context,
       "unsupported.discriminator",
-      "Discriminators are not supported.",
+      "A discriminator needs explicit oneOf or anyOf branches.",
       `${context.path}/discriminator`,
     );
   }
@@ -76,7 +76,11 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
   for (const keyword of ["oneOf", "anyOf", "allOf"] as const) {
     const branches = object[keyword];
     if (Array.isArray(branches)) {
-      parts.push(keyword === "allOf" ? convertAllOf(branches, context) : convertUnion(branches, context, keyword));
+      parts.push(
+        keyword === "allOf"
+          ? convertAllOf(branches, context)
+          : convertUnion(branches, context, keyword, object.discriminator),
+      );
     }
   }
   const composed = parts.length > 0;
@@ -877,13 +881,81 @@ function literalType(value: unknown): string {
   return typeof value;
 }
 
-function convertUnion(branches: unknown[], context: ConvertContext, keyword: "oneOf" | "anyOf"): string {
+function discriminatorExpression(
+  raw: unknown,
+  branches: unknown[],
+  expressions: string[],
+  context: ConvertContext,
+): string | undefined {
+  const discriminator = asRecord(raw);
+  const key = discriminator?.propertyName;
+  if (!discriminator || typeof key !== "string") {
+    return undefined;
+  }
+  const mapping = new Map<string, number>();
+  const indices = new Map<string, number>();
+  for (const [index, branch] of branches.entries()) {
+    const schema = asRecord(branch);
+    const ref = schema?.$ref;
+    const target = typeof ref === "string" ? refTargetSchema(ref, context) : schema;
+    const property = asRecord(asRecord(target?.properties)?.[key]);
+    const values = Array.isArray(property?.enum) ? property.enum : [property?.const];
+    for (const value of values) {
+      if (typeof value === "string" || typeof value === "number") {
+        mapping.set(String(value), index);
+      }
+    }
+    if (typeof ref === "string" && ref.startsWith(schemaRefPrefix)) {
+      const name = unescapePointer(ref.slice(schemaRefPrefix.length));
+      indices.set(ref, index);
+      indices.set(name, index);
+      mapping.set(name, index);
+    }
+  }
+  for (const [tag, target] of Object.entries(asRecord(discriminator.mapping) ?? {})) {
+    const index = typeof target === "string" ? indices.get(target) : undefined;
+    if (index === undefined) {
+      return undefined;
+    }
+    mapping.set(tag, index);
+  }
+  const fallback =
+    typeof discriminator.defaultMapping === "string" ? indices.get(discriminator.defaultMapping) : undefined;
+  if (discriminator.defaultMapping !== undefined && fallback === undefined) {
+    return undefined;
+  }
+  const covered = new Set([...mapping.values(), fallback]);
+  if (branches.some((_, i) => !covered.has(i))) {
+    return undefined;
+  }
+  context.helpers.add("discriminator");
+  return `__sdksmithDiscriminator(${JSON.stringify(key)}, [${expressions.join(", ")}], ${JSON.stringify([...mapping])}, ${fallback})`;
+}
+
+function convertUnion(
+  branches: unknown[],
+  context: ConvertContext,
+  keyword: "oneOf" | "anyOf",
+  discriminator?: unknown,
+): string {
   if (!branches.length) {
     return "z.never()";
   }
   const expressions = branches.map((branch, index) =>
     convertSchema(branch, { ...context, path: `${context.path}/${keyword}/${index}`, inProperty: false }),
   );
+  if (discriminator !== undefined) {
+    const expression = discriminatorExpression(discriminator, branches, expressions, context);
+    if (expression) {
+      return expression;
+    }
+    addDiagnostic(
+      context,
+      "unsupported.discriminator",
+      "Cannot map the discriminator to the listed branches. Using ordinary union validation.",
+      `${context.path}/discriminator`,
+    );
+  }
   const union = `z.union([${expressions.join(", ")}])`;
   if (keyword === "oneOf" && !areBranchesProvablyDisjoint(branches)) {
     context.helpers.add("oneOf");

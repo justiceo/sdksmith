@@ -78,6 +78,26 @@ export function helperCode(helpers: Set<HelperName>, exported = false): string[]
       "};",
     );
   }
+  if (helpers.has("discriminator")) {
+    lines.push(
+      "",
+      `${keyword} __sdksmithDiscriminator = <const S extends readonly z.ZodType[]>(key: string, branches: S, entries: [string, number][], fallback?: number): z.ZodType<z.output<S[number]>, z.input<S[number]>> => {`,
+      "  const table = new Map(entries);",
+      "  return z.transform((value: z.input<S[number]>, ctx) => {",
+      '    const tag = value && typeof value === "object" && Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined;',
+      "    const index = (tag === undefined ? undefined : table.get(String(tag))) ?? fallback;",
+      "    if (index === undefined) {",
+      '      ctx.addIssue({ code: "custom", path: [key], message: "Missing or unknown discriminator." });',
+      "      return z.NEVER;",
+      "    }",
+      "    const parsed = branches[index]!.safeParse(value);",
+      "    if (parsed.success) return parsed.data as z.output<S[number]>;",
+      "    for (const issue of parsed.error.issues) ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });",
+      "    return z.NEVER;",
+      "  });",
+      "};",
+    );
+  }
   if (helpers.has("oneOf")) {
     lines.push(
       "",

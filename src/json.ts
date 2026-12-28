@@ -103,3 +103,54 @@ export function listPathItems(
   }
   return items;
 }
+
+/** Expand Media Type Objects before choosing media, inspecting inputs or pruning components. */
+export function resolveMediaTypes(
+  document: Record<string, unknown>,
+  report?: (path: string, ref: string, message: string) => void,
+): Record<string, unknown> {
+  if (!asRecord(document.components)?.mediaTypes && !String(document.openapi).startsWith("3.2.")) {
+    return document;
+  }
+  const copy = structuredClone(document);
+  const stack: [unknown, string][] = [[copy, "#"]];
+  while (stack.length) {
+    const [value, path] = stack.pop()!;
+    if (!value || typeof value !== "object") {
+      continue;
+    }
+    for (const [key, child] of Object.entries(value)) {
+      if (key === "schema" || key === "itemSchema" || key === "examples" || key === "example" || key.startsWith("x-")) {
+        continue;
+      }
+      const content = asRecord(child);
+      if (key !== "content" || !content) {
+        if (child && typeof child === "object") {
+          stack.push([child, pointerTo(path, key)]);
+        }
+        continue;
+      }
+      for (const [name, media] of Object.entries(content)) {
+        let current = asRecord(media);
+        const seen = new Set<string>();
+        while (typeof current?.$ref === "string") {
+          const ref: string = current.$ref;
+          const target = asRecord(resolvePointer(copy, ref));
+          if (!target || seen.has(ref)) {
+            const pointer = pointerTo(path, key, name, "$ref");
+            const message = `Unresolved or cyclic media type reference ${ref} at ${pointer}.`;
+            if (!report) {
+              throw new Error(message);
+            }
+            report(pointer, ref, message);
+            break;
+          }
+          seen.add(ref);
+          current = target;
+          content[name] = target;
+        }
+      }
+    }
+  }
+  return copy;
+}

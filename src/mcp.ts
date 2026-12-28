@@ -367,6 +367,7 @@ function mcpAnnotationOverrides(value: unknown, path: string, shared: McpShared)
 // Hints follow MCP defaults: destructiveHint defaults to true, idempotentHint to false.
 function annotations(method: string): Record<string, string> {
   switch (method) {
+    case "query":
     case "get":
     case "head":
     case "options":

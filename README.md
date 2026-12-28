@@ -599,7 +599,7 @@ OpenAPI document surfaces:
 
 | Surface | Support | Notes |
 | --- | --- | --- |
-| OpenAPI 3.0.x, 3.1.x and 3.2.x documents | exact | `openapi` must start with `3.0.`, `3.1.` or `3.2.`. 3.2 uses the 3.1 schema dialect; its `query` method, `additionalOperations` and streamed `itemSchema` content are skipped with a warning. |
+| OpenAPI 3.0.x, 3.1.x and 3.2.x documents | exact | `openapi` must start with `3.0.`, `3.1.` or `3.2.`. 3.2 uses the 3.1 schema dialect. |
 | `components.schemas` | exact/helper-backed | Generates named Zod schema exports and inferred types. |
 | Local schema `$ref` | exact | Local JSON Pointers (including deep targets and `$defs`) and document-wide `$anchor` names resolve to generated symbols. Nested `$id` scopes and `$dynamicRef` are outside this support. |
 | Keywords beside `$ref` | exact (3.1)/ignored (3.0) | In 3.1, `description` and `default` apply, constraints (`maxLength`, `minimum`, `pattern`...) become `.check(...)`, and `properties`/`required` merge with the target; annotations are ignored. On a lazy (recursive) or transformed target, a `.check()` constraint validates but is missing from `z.toJSONSchema`. In 3.0 they are ignored, as the spec says, with an `unsupported.refSibling` warning. |
@@ -607,12 +607,15 @@ OpenAPI document surfaces:
 | `paths` and operations | exact | Generates operation exports and optional aggregate `routes`. |
 | Local path item `$ref` and `components.pathItems` | exact | Conversion, filters, lint and diff follow chains. Fields at the use site take precedence. |
 | `webhooks` | helper-backed | The router exports `webhooks` and `await parseWebhook(name, request)`. Check the signature first and pass an unread request (or parsed body). Check `result.success` for typed parts or `result.error`. Path filters preserve webhooks and their dependencies. |
+| `query`, `additionalOperations` | exact | QUERY and extra HTTP methods work in filters, lint, diff, router, client, server and MCP. Extra methods preserve their spelling on the wire. Fetch runtimes may restrict some methods. |
+| `in: querystring` | helper-backed | Use `query` for the entire value. Supports form-encoded fields and percent-encoded JSON via `content`. Cannot be combined with individual query parameters. |
+| `components.mediaTypes` | exact | Local media references resolve before media selection. |
 | Path/query/header/cookie parameters | exact | Validators expect already-parsed values. |
 | Non-default parameter serialization | metadata-only/unsupported | Metadata may be preserved; raw wire parsing is not generated. |
 | Request bodies and responses | exact | Selected media types default to `application/json`. |
 | Reusable parameters, request bodies, responses, and headers | exact | Generates reusable validators where representable. |
 | Security schemes | exact/metadata-only | Credential shape validators are generated; the server enforces requirements through your verifiers (see above). |
-| `info`, `servers`, `tags`, `externalDocs` | metadata-only | Emitted under document metadata when enabled. |
+| `info`, `servers`, `tags`, `externalDocs` | metadata-only | Metadata includes `$self`, server names, tag summary, parent and kind, and OAuth device flows under `securitySchemes`. Selecting a parent with `includeTags` includes its descendants. |
 | Deprecated operations/components | exact | Included by default; can be skipped with `includeDeprecated: false`. |
 | Outbound client SDK (`includeClient`) | exact/metadata-only | Opt-in `api/client.ts`; only `application/json` request/response bodies are serialized/parsed automatically. |
 | Server (`includeServer`) | exact/metadata-only | Opt-in `api/server.ts`; enforces `security` through verifiers, JSON and form bodies; examples are synthesized best-effort where the document has none. |
@@ -641,7 +644,7 @@ JSON Schema and OpenAPI schema keywords:
 | Boolean schemas (3.1+) | exact | `true` accepts any value and `false` rejects every value. |
 | `dependentRequired`, `dependentSchemas` | helper-backed | Uses generated object refinements. |
 | `unevaluatedProperties: false` | helper-backed | Rejects extra keys when the evaluated names are static, including through `$ref` and `allOf`. Dynamic sets and `unevaluatedItems` still produce warnings. |
-| Complex discriminator mappings | unsupported | Diagnosed when behavior cannot be represented safely. |
+| `discriminator`, `defaultMapping` | helper-backed | Dispatches `oneOf` and `anyOf` by explicit mappings, component names or branch literals. A default branch handles missing and unknown values. Unresolvable dispatch warns and falls back to ordinary validation. |
 
 This package is a converter, not a complete OpenAPI validator or HTTP parser. Generated request validators operate on parsed JavaScript values, not raw query strings, path strings, headers, or cookies.
 

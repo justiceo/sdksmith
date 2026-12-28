@@ -1,5 +1,7 @@
+import { fixedMethodPattern } from "./core.js";
 export function routeHelperCode(includeRoutes = true, hasWebhooks = false): string[] {
   return [
+    `function routeMethod(method: string): string { return ${fixedMethodPattern}i.test(method) ? method.toLowerCase() : method; }`,
     "type GeneratedRouteOperation = { method: string; path: string; request?: unknown };",
     includeRoutes
       ? "export type RouteOperation = typeof routes[number] extends never ? GeneratedRouteOperation : typeof routes[number];"
@@ -30,7 +32,7 @@ export function routeHelperCode(includeRoutes = true, hasWebhooks = false): stri
     'type RouteValueLocation = "params" | "query" | "headers" | "cookies";',
     "type RouteRequestSchemas = Partial<Record<RouteValueLocation, z.ZodType>> & {",
     "  body?: unknown;",
-    "  serialization?: readonly { in: string; name: string; explode?: boolean }[];",
+    "  serialization?: readonly { in: string; name: string; explode?: boolean; contentType?: string; required?: boolean }[];",
     "};",
     "/** What a schema expects of a value that arrives as text. */",
     'type RouteValueKind = "string" | "number" | "boolean" | "other" | { array: RouteValueKind };',
@@ -51,7 +53,7 @@ export function routeHelperCode(includeRoutes = true, hasWebhooks = false): stri
           "",
           "/** Matches method and path only; nothing is validated, so a caller can authenticate first. */",
           "export function findRoute(request: RouteRequest): RouteCandidate | undefined {",
-          "  return matchRoute(request.method.toLowerCase(), routeRequestPathname(request));",
+          "  return matchRoute(routeMethod(request.method), routeRequestPathname(request));",
           "}",
           "",
         ]
@@ -69,7 +71,16 @@ export function routeHelperCode(includeRoutes = true, hasWebhooks = false): stri
     "  const requestSchemas = operation.request as RouteRequestSchemas;",
     "  const rawHeaders = routeHeaderValues(request.headers);",
     '  const params = routeCoerceRecord(candidate.params, requestSchemas, "params");',
-    '  const query = routeCoerceRecord(routeQueryValues(request), requestSchemas, "query");',
+    '  const whole = requestSchemas.serialization?.find(item => item.in === "querystring");',
+    '  let query: unknown = routeCoerceRecord(routeQueryValues(request), requestSchemas, "query");',
+    "  if (whole) {",
+    '    const raw = new URL(request.url ?? request.originalUrl ?? request.path ?? "/", "http://sdksmith.local").search.slice(1);',
+    "    if (!raw && request.query === undefined) query = undefined;",
+    '    else if (whole.contentType === "application/json") {',
+    "      try { query = request.query ?? JSON.parse(decodeURIComponent(raw)); }",
+    '      catch { return { success: false, error: { code: "validation", operation, location: "query", message: "Invalid JSON query string.", issues: [] } }; }',
+    "    }",
+    "  }",
     '  const headers = routeCoerceRecord(rawHeaders, requestSchemas, "headers");',
     '  const cookies = routeCoerceRecord(routeCookieValues(request, rawHeaders), requestSchemas, "cookies");',
     '  const parsedParams = validateRouteInput(operation, "params", requestSchemas.params, params);',
@@ -263,6 +274,7 @@ export function routeHelperCode(includeRoutes = true, hasWebhooks = false): stri
     "",
     "function routeSchemaShape(schema: unknown): Record<string, unknown> | undefined {",
     "  const def = (schema as { def?: { type?: unknown; shape?: unknown } } | undefined)?.def;",
+    '  if (def?.type === "optional") return routeSchemaShape((schema as z.ZodOptional).unwrap());',
     '  return def?.type === "object" && typeof def.shape === "object" && def.shape !== null ? (def.shape as Record<string, unknown>) : undefined;',
     "}",
     "",
@@ -375,7 +387,7 @@ function webhookCode(): string[] {
     "/** Validate the webhook payload after verifying the signature. */",
     "export function parseWebhook<N extends WebhookName>(name:N, request:RouteRequest):Promise<WebhookResult<N>>;",
     "export async function parseWebhook(name:string, request:RouteRequest):Promise<RouteMatchResult<WebhookOperation>> {",
-    "  const operation = webhooks.find(item => item.path === name && item.method === request.method.toLowerCase());",
+    "  const operation = webhooks.find(item => item.path === name && item.method === routeMethod(request.method));",
     '  if (!operation) return { success:false, error:{code:"notFound", message:`No webhook matched ${request.method} ${name}.`} };',
     "  return parseRoute(request, { operation, params:{}, decodeFailed:false });",
     "}",

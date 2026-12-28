@@ -1,6 +1,7 @@
+import { pointerTo } from "./json.js";
 import { type ConvertedParameter, convertParameter, convertRequestBody, convertResponse } from "./components.js";
 import type { HttpMethod, SharedContext } from "./core.js";
-import { httpMethods } from "./core.js";
+import { operationEntries } from "./core.js";
 import { diagnostic } from "./diagnostics.js";
 import {
   arrayExpression,
@@ -72,28 +73,11 @@ export function convertOperations(
     if (!pathItem) {
       continue;
     }
-    // OpenAPI 3.2 adds the QUERY method and arbitrary methods under additionalOperations.
-    for (const key of ["query", "additionalOperations"] as const) {
-      if (pathItem[key] !== undefined) {
-        shared.diagnostics.push(
-          diagnostic(
-            "unsupported.method",
-            `${key === "query" ? "The QUERY method" : "additionalOperations"} is not supported; skipping it.`,
-            `#/${section}/${escapePointer(pathKey)}/${key}`,
-            shared.options,
-          ),
-        );
-      }
-    }
-    for (const method of httpMethods) {
-      const operation = asRecord(pathItem[method]);
-      if (!operation) {
-        continue;
-      }
+    for (const { method, operation, segments } of operationEntries(pathItem)) {
       if (operation.deprecated === true && !shared.options.includeDeprecated) {
         continue;
       }
-      const operationPath = `#/${section}/${escapePointer(pathKey)}/${method}`;
+      const operationPath = pointerTo("#", section, pathKey, ...segments);
       const baseName =
         typeof operation.operationId === "string" && operation.operationId.length > 0
           ? operation.operationId
@@ -214,7 +198,9 @@ function aliasName(typePrefix: string, suffix: "Request" | "Responses", shared: 
 }
 
 function parameterNames(parameters: ConvertedParameter[], location: ConvertedParameter["location"]): string[] {
-  return parameters.filter((parameter) => parameter.location === location).map((parameter) => parameter.name);
+  return parameters
+    .filter((parameter) => parameter.location === location)
+    .flatMap((parameter) => parameter.queryFields ?? [parameter.name]);
 }
 
 function convertOperationRequest(
@@ -227,7 +213,21 @@ function convertOperationRequest(
   const merged = new Map<string, ConvertedParameter>();
   const addParameter = (parameter: unknown, path: string): void => {
     const converted = convertParameter(parameter, path, shared);
-    merged.set(`${converted.location}:${converted.name}`, converted);
+    const key = `${converted.location}:${converted.name}`;
+    if (
+      converted.location === "query" &&
+      [...merged.values()].some((item) => item.location === "query" && (item.queryFields || converted.queryFields))
+    ) {
+      shared.diagnostics.push(
+        diagnostic(
+          "invalid.parameter",
+          "An operation can have one querystring parameter and no other query parameters.",
+          path,
+          shared.options,
+        ),
+      );
+    }
+    merged.set(key, converted);
   };
   if (Array.isArray(pathItem.parameters)) {
     pathItem.parameters.forEach((parameter, index) =>
@@ -259,9 +259,10 @@ function convertOperationRequest(
     operation.requestBody === undefined
       ? "undefined"
       : convertRequestBody(operation.requestBody, `${operationPath}/requestBody`, shared);
+  const querystring = [...merged.values()].find((item) => item.queryFields);
   const requestProperties: Record<string, string> = {};
   for (const key of ["params", "query", "headers", "cookies"] as const) {
-    const expression = zodObjectExpression(containers[key]);
+    const expression = key === "query" && querystring ? querystring.schema : zodObjectExpression(containers[key]);
     if (shared.options.includeDefaultValues || expression !== "z.object({})") {
       requestProperties[key] = expression;
     }

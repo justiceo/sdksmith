@@ -64,7 +64,7 @@ export type ClientOperationShape = {
   responses?: Record<string, unknown>;
   statuses?: readonly string[];
 };
-type ClientSerialization = { in: string; name: string; style?: string; explode?: boolean };
+type ClientSerialization = { in: string; name: string; style?: string; explode?: boolean; contentType?: string };
 
 export class ClientError extends Error {
   readonly status: number;
@@ -98,6 +98,9 @@ export function clientBuildUrl(config: ClientConfig, operation: ClientOperationS
   const searchParams = new URLSearchParams();
   const query = (input.query ?? {}) as Record<string, unknown>;
   const serialization = (operation.request.serialization as ClientSerialization[] | undefined) ?? [];
+  if (serialization.some(item => item.in === "querystring" && item.contentType === "application/json")) {
+    return base + pathPart + (input.query === undefined ? "" : "?" + encodeURIComponent(JSON.stringify(input.query)));
+  }
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined) continue;
     const meta = serialization.find((item) => item.in === "query" && item.name === key);
@@ -203,7 +206,7 @@ export async function clientRequest<Op extends ClientOperationShape, T = ClientR
   const hasBody = rawInput.body !== undefined;
   const headers = await clientBuildHeaders(config, operation, rawInput, options, hasBody);
   const init: RequestInit = {
-    method: operation.method.toUpperCase(),
+    method: /^(get|put|post|delete|options|head|patch|trace|query)$/.test(operation.method) ? operation.method.toUpperCase() : operation.method,
     body: hasBody ? JSON.stringify(rawInput.body) : undefined,
     signal: options?.signal,
   };

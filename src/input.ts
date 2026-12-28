@@ -122,7 +122,7 @@ function resolveBody(requestBody: unknown, components: Record<string, unknown>, 
 }
 
 // Property names of an object-like schema, or undefined when the schema may be something other than an object.
-function objectPropertyNames(
+export function objectPropertyNames(
   schema: unknown,
   components: Record<string, unknown>,
   depth: number,

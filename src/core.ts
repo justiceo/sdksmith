@@ -56,6 +56,7 @@ export type SchemaDialect = "3.0" | "3.1" | "unknown";
 export type HelperName =
   | "literal"
   | "oneOf"
+  | "discriminator"
   | "uniqueItems"
   | "propertyNames"
   | "patternProperties"
@@ -71,8 +72,26 @@ export interface NameMaps {
   order: Map<string, number>;
 }
 
-export const httpMethods = ["get", "put", "post", "delete", "options", "head", "patch", "trace"] as const;
-export type HttpMethod = (typeof httpMethods)[number];
+const httpMethods = ["get", "put", "post", "delete", "options", "head", "patch", "trace", "query"];
+export type HttpMethod = string;
+export const fixedMethodPattern = `/^(${httpMethods.join("|")})$/`;
+
+/** Fixed methods use OpenAPI field names. Additional methods keep their wire spelling. */
+export function* operationEntries(pathItem: Record<string, unknown>) {
+  for (const method of httpMethods) {
+    const operation = asRecord(pathItem[method]);
+    if (operation) {
+      yield { method, operation, segments: [method] };
+    }
+  }
+  const additional = asRecord(pathItem.additionalOperations) ?? {};
+  for (const method of Object.keys(additional).sort()) {
+    const operation = asRecord(additional[method]);
+    if (operation && !httpMethods.includes(method.toLowerCase())) {
+      yield { method, operation, segments: ["additionalOperations", method] };
+    }
+  }
+}
 
 // 3.2 keeps 3.1's JSON Schema dialect.
 const dialectByVersionPrefix: Record<string, SchemaDialect> = { "3.0.": "3.0", "3.1.": "3.1", "3.2.": "3.1" };

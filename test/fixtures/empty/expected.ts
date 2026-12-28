@@ -11,6 +11,7 @@ export const openApiMetadata = {
 } as const;
 
 export const routes = [] as const;
+function routeMethod(method: string): string { return /^(get|put|post|delete|options|head|patch|trace|query)$/i.test(method) ? method.toLowerCase() : method; }
 type GeneratedRouteOperation = { method: string; path: string; request?: unknown };
 export type RouteOperation = typeof routes[number] extends never ? GeneratedRouteOperation : typeof routes[number];
 export type RouteMatchSuccess<Op extends GeneratedRouteOperation = RouteOperation> = { success: true; operation: Op; params: unknown; query: unknown; headers: unknown; cookies: unknown; body: unknown };
@@ -39,7 +40,7 @@ export type RouteParseOptions = { readBody?: boolean; body?: z.ZodType };
 type RouteValueLocation = "params" | "query" | "headers" | "cookies";
 type RouteRequestSchemas = Partial<Record<RouteValueLocation, z.ZodType>> & {
   body?: unknown;
-  serialization?: readonly { in: string; name: string; explode?: boolean }[];
+  serialization?: readonly { in: string; name: string; explode?: boolean; contentType?: string; required?: boolean }[];
 };
 /** What a schema expects of a value that arrives as text. */
 type RouteValueKind = "string" | "number" | "boolean" | "other" | { array: RouteValueKind };
@@ -58,7 +59,7 @@ export async function getRoute(request: RouteRequest, options: RouteParseOptions
 
 /** Matches method and path only; nothing is validated, so a caller can authenticate first. */
 export function findRoute(request: RouteRequest): RouteCandidate | undefined {
-  return matchRoute(request.method.toLowerCase(), routeRequestPathname(request));
+  return matchRoute(routeMethod(request.method), routeRequestPathname(request));
 }
 
 /** Validates a matched request's parts. `body` replaces the operation's body schema (a refined one, say). */
@@ -73,7 +74,16 @@ export async function parseRoute<Op extends GeneratedRouteOperation>(request: Ro
   const requestSchemas = operation.request as RouteRequestSchemas;
   const rawHeaders = routeHeaderValues(request.headers);
   const params = routeCoerceRecord(candidate.params, requestSchemas, "params");
-  const query = routeCoerceRecord(routeQueryValues(request), requestSchemas, "query");
+  const whole = requestSchemas.serialization?.find(item => item.in === "querystring");
+  let query: unknown = routeCoerceRecord(routeQueryValues(request), requestSchemas, "query");
+  if (whole) {
+    const raw = new URL(request.url ?? request.originalUrl ?? request.path ?? "/", "http://sdksmith.local").search.slice(1);
+    if (!raw && request.query === undefined) query = undefined;
+    else if (whole.contentType === "application/json") {
+      try { query = request.query ?? JSON.parse(decodeURIComponent(raw)); }
+      catch { return { success: false, error: { code: "validation", operation, location: "query", message: "Invalid JSON query string.", issues: [] } }; }
+    }
+  }
   const headers = routeCoerceRecord(rawHeaders, requestSchemas, "headers");
   const cookies = routeCoerceRecord(routeCookieValues(request, rawHeaders), requestSchemas, "cookies");
   const parsedParams = validateRouteInput(operation, "params", requestSchemas.params, params);
@@ -263,6 +273,7 @@ function routeCoerceRecord(values: Record<string, unknown>, schemas: RouteReques
 
 function routeSchemaShape(schema: unknown): Record<string, unknown> | undefined {
   const def = (schema as { def?: { type?: unknown; shape?: unknown } } | undefined)?.def;
+  if (def?.type === "optional") return routeSchemaShape((schema as z.ZodOptional).unwrap());
   return def?.type === "object" && typeof def.shape === "object" && def.shape !== null ? (def.shape as Record<string, unknown>) : undefined;
 }
 

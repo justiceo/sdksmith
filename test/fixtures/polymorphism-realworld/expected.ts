@@ -10,15 +10,23 @@ export const openApiMetadata = {
   openapi: "3.1.0",
 } as const;
 
-const __sdksmithOneOf = (value: unknown, ctx: z.core.$RefinementCtx, schemas: z.ZodType[]): void => {
-  let matches = 0;
-  for (const schema of schemas) {
-    if (schema.safeParse(value).success) matches += 1;
-  }
-  if (matches !== 1) ctx.addIssue({ code: "custom", message: "Expected exactly one schema to match." });
+const __sdksmithDiscriminator = <const S extends readonly z.ZodType[]>(key: string, branches: S, entries: [string, number][], fallback?: number): z.ZodType<z.output<S[number]>, z.input<S[number]>> => {
+  const table = new Map(entries);
+  return z.transform((value: z.input<S[number]>, ctx) => {
+    const tag = value && typeof value === "object" && Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined;
+    const index = (tag === undefined ? undefined : table.get(String(tag))) ?? fallback;
+    if (index === undefined) {
+      ctx.addIssue({ code: "custom", path: [key], message: "Missing or unknown discriminator." });
+      return z.NEVER;
+    }
+    const parsed = branches[index]!.safeParse(value);
+    if (parsed.success) return parsed.data as z.output<S[number]>;
+    for (const issue of parsed.error.issues) ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });
+    return z.NEVER;
+  });
 };
 
-export const EventSchema = /* @__PURE__ */ (() => (z.unknown().superRefine((value, ctx) => __sdksmithOneOf(value, ctx, [z.lazy(() => UserCreatedEventSchema), z.lazy(() => UserDeletedEventSchema)])).pipe(z.union([z.lazy(() => UserCreatedEventSchema), z.lazy(() => UserDeletedEventSchema)]))))();
+export const EventSchema = /* @__PURE__ */ (() => (__sdksmithDiscriminator("type", [z.lazy(() => UserCreatedEventSchema), z.lazy(() => UserDeletedEventSchema)], [["user.created",0],["UserCreatedEvent",0],["user.deleted",1],["UserDeletedEvent",1]], undefined)))();
 export type Event = z.infer<typeof EventSchema>;
 
 export const SearchResultSchema = /* @__PURE__ */ (() => (z.union([z.lazy(() => UserCreatedEventSchema), z.object({
@@ -63,6 +71,7 @@ export type IngestEventResponses = typeof ingestEventOperation.responses;
 export type IngestEventInput = Partial<NonNullable<z.output<typeof ingestEventOperation.request.body>>>;
 
 export const routes = [ingestEventOperation] as const;
+function routeMethod(method: string): string { return /^(get|put|post|delete|options|head|patch|trace|query)$/i.test(method) ? method.toLowerCase() : method; }
 type GeneratedRouteOperation = { method: string; path: string; request?: unknown };
 export type RouteOperation = typeof routes[number] extends never ? GeneratedRouteOperation : typeof routes[number];
 export type RouteMatchSuccess<Op extends GeneratedRouteOperation = RouteOperation> = { success: true; operation: Op; params: unknown; query: unknown; headers: unknown; cookies: unknown; body: unknown };
@@ -91,7 +100,7 @@ export type RouteParseOptions = { readBody?: boolean; body?: z.ZodType };
 type RouteValueLocation = "params" | "query" | "headers" | "cookies";
 type RouteRequestSchemas = Partial<Record<RouteValueLocation, z.ZodType>> & {
   body?: unknown;
-  serialization?: readonly { in: string; name: string; explode?: boolean }[];
+  serialization?: readonly { in: string; name: string; explode?: boolean; contentType?: string; required?: boolean }[];
 };
 /** What a schema expects of a value that arrives as text. */
 type RouteValueKind = "string" | "number" | "boolean" | "other" | { array: RouteValueKind };
@@ -110,7 +119,7 @@ export async function getRoute(request: RouteRequest, options: RouteParseOptions
 
 /** Matches method and path only; nothing is validated, so a caller can authenticate first. */
 export function findRoute(request: RouteRequest): RouteCandidate | undefined {
-  return matchRoute(request.method.toLowerCase(), routeRequestPathname(request));
+  return matchRoute(routeMethod(request.method), routeRequestPathname(request));
 }
 
 /** Validates a matched request's parts. `body` replaces the operation's body schema (a refined one, say). */
@@ -125,7 +134,16 @@ export async function parseRoute<Op extends GeneratedRouteOperation>(request: Ro
   const requestSchemas = operation.request as RouteRequestSchemas;
   const rawHeaders = routeHeaderValues(request.headers);
   const params = routeCoerceRecord(candidate.params, requestSchemas, "params");
-  const query = routeCoerceRecord(routeQueryValues(request), requestSchemas, "query");
+  const whole = requestSchemas.serialization?.find(item => item.in === "querystring");
+  let query: unknown = routeCoerceRecord(routeQueryValues(request), requestSchemas, "query");
+  if (whole) {
+    const raw = new URL(request.url ?? request.originalUrl ?? request.path ?? "/", "http://sdksmith.local").search.slice(1);
+    if (!raw && request.query === undefined) query = undefined;
+    else if (whole.contentType === "application/json") {
+      try { query = request.query ?? JSON.parse(decodeURIComponent(raw)); }
+      catch { return { success: false, error: { code: "validation", operation, location: "query", message: "Invalid JSON query string.", issues: [] } }; }
+    }
+  }
   const headers = routeCoerceRecord(rawHeaders, requestSchemas, "headers");
   const cookies = routeCoerceRecord(routeCookieValues(request, rawHeaders), requestSchemas, "cookies");
   const parsedParams = validateRouteInput(operation, "params", requestSchemas.params, params);
@@ -315,6 +333,7 @@ function routeCoerceRecord(values: Record<string, unknown>, schemas: RouteReques
 
 function routeSchemaShape(schema: unknown): Record<string, unknown> | undefined {
   const def = (schema as { def?: { type?: unknown; shape?: unknown } } | undefined)?.def;
+  if (def?.type === "optional") return routeSchemaShape((schema as z.ZodOptional).unwrap());
   return def?.type === "object" && typeof def.shape === "object" && def.shape !== null ? (def.shape as Record<string, unknown>) : undefined;
 }
 

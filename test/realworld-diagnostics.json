@@ -69,8 +69,7 @@
     "warning:unsupported.mediaType": 90
   },
   "spotify": {
-    "warning:ambiguous.recordValue": 31,
-    "warning:unsupported.discriminator": 6
+    "warning:ambiguous.recordValue": 31
   },
   "stripe": {
     "warning:ambiguous.recordValue": 55,

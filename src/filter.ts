@@ -1,5 +1,5 @@
-import { resolvePointer, listPathItems } from "./json.js";
-import { httpMethods, type ResolvedOptions } from "./core.js";
+import { resolveMediaTypes, resolvePointer, listPathItems } from "./json.js";
+import { operationEntries, type ResolvedOptions } from "./core.js";
 import { type ConversionDiagnostic, diagnostic } from "./diagnostics.js";
 import { asRecord, requirementSchemeNames, unescapePointer } from "./emit.js";
 import { tagsOf } from "./extensions.js";
@@ -19,11 +19,30 @@ export function filterDocument(
     diagnostics.push(
       diagnostic(ref.startsWith("#") ? "invalid.ref" : "unsupported.externalRef", message, path, options),
     );
+  document = resolveMediaTypes(document, report);
   document = {
     ...document,
     paths: Object.fromEntries(listPathItems(document, "paths", report)),
     webhooks: Object.fromEntries(listPathItems(document, "webhooks", report)),
   };
+  if (options.includeTags.length && Array.isArray(document.tags)) {
+    const included = new Set(options.includeTags);
+    const children = new Map<string, string[]>();
+    for (const tag of document.tags) {
+      const item = asRecord(tag);
+      if (typeof item?.parent === "string" && typeof item.name === "string") {
+        const list = children.get(item.parent) ?? [];
+        list.push(item.name);
+        children.set(item.parent, list);
+      }
+    }
+    for (const name of included) {
+      for (const child of children.get(name) ?? []) {
+        included.add(child);
+      }
+    }
+    options = { ...options, includeTags: [...included] };
+  }
   if (!hasOperationFilter(options)) {
     return document;
   }
@@ -38,11 +57,10 @@ export function filterDocument(
     }
     const kept: Record<string, unknown> = { ...pathItem };
     let keptAny = false;
-    for (const method of httpMethods) {
-      const operation = asRecord(pathItem[method]);
-      if (!operation) {
-        continue;
-      }
+    if (pathItem.additionalOperations) {
+      kept.additionalOperations = { ...asRecord(pathItem.additionalOperations) };
+    }
+    for (const { method, operation, segments } of operationEntries(pathItem)) {
       if (typeof operation.operationId === "string") {
         seenIds.add(operation.operationId);
       }
@@ -52,7 +70,7 @@ export function filterDocument(
           security.push(...operation.security);
         }
       } else {
-        delete kept[method];
+        delete (segments.length === 1 ? kept : asRecord(kept.additionalOperations)!)[method];
       }
     }
     if (keptAny) {
@@ -113,8 +131,8 @@ function prunedComponents(
   const reached = new Map<string, Set<string>>(prunedKinds.map((kind) => [kind, new Set<string>()]));
   const stack: unknown[] = [keptPaths, document.webhooks];
   for (const item of Object.values(asRecord(document.webhooks) ?? {})) {
-    for (const method of httpMethods) {
-      const requirements = asRecord(asRecord(item)?.[method])?.security;
+    for (const { operation } of operationEntries(asRecord(item) ?? {})) {
+      const requirements = operation.security;
       if (Array.isArray(requirements)) {
         security.push(...requirements);
       }
@@ -166,7 +184,7 @@ function prunedComponents(
 // Mapping values are refs or bare schema names; a schema may be reachable only through them.
 function discriminatorRefs(object: Record<string, unknown>): { $ref: string }[] {
   const mapping = asRecord(asRecord(object.discriminator)?.mapping) ?? {};
-  return Object.values(mapping)
+  return [...Object.values(mapping), asRecord(object.discriminator)?.defaultMapping]
     .filter((target): target is string => typeof target === "string")
     .map((target) => ({ $ref: target.startsWith("#") ? target : `#/components/schemas/${target}` }));
 }
@@ -199,10 +217,9 @@ export function publicDocument(input: Record<string, unknown>): Record<string, u
         continue;
       }
       cleanParameters(item);
-      for (const method of httpMethods) {
-        const operation = asRecord(item[method]);
+      for (const { method, operation, segments } of operationEntries(item)) {
         if (internal(operation)) {
-          delete item[method];
+          delete (segments.length === 1 ? item : asRecord(item.additionalOperations)!)[method];
         } else if (operation) {
           cleanParameters(operation);
         }

@@ -1,3 +1,4 @@
+import { fixedMethodPattern } from "./core.js";
 // Runtime source for api/server.ts; expects the generated router's findRoute, parseRoute and RouteRequest in scope.
 export function serverHelperCode(): string[] {
   return [
@@ -614,9 +615,10 @@ export function serverHelperCode(): string[] {
     '  if (cookies.length > 0) headers.set("cookie", cookies.map(([key, value]) => `${key}=${String(value)}`).join("; "));',
     "  const hasBody = body !== undefined;",
     '  if (hasBody && !headers.has("content-type")) headers.set("content-type", "application/json");',
-    "  const query = search.toString();",
+    '  const jsonQuery = (operation.request.serialization as {in:string;contentType?:string}[] | undefined)?.some(item => item.in === "querystring" && item.contentType === "application/json");',
+    "  const query = jsonQuery ? encodeURIComponent(JSON.stringify(parts.query)) : search.toString();",
     '  return new Request(`${serverBaseUrl}${path}${query ? `?${query}` : ""}`, {',
-    "    method: operation.method.toUpperCase(),",
+    `    method: ${fixedMethodPattern}.test(operation.method) ? operation.method.toUpperCase() : operation.method,`,
     "    headers,",
     '    body: hasBody ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,',
     "  });",

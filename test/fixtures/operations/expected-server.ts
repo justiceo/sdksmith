@@ -616,9 +616,10 @@ function serverBuildRequest(operation: ServerOperationShape, parts: Record<strin
   if (cookies.length > 0) headers.set("cookie", cookies.map(([key, value]) => `${key}=${String(value)}`).join("; "));
   const hasBody = body !== undefined;
   if (hasBody && !headers.has("content-type")) headers.set("content-type", "application/json");
-  const query = search.toString();
+  const jsonQuery = (operation.request.serialization as {in:string;contentType?:string}[] | undefined)?.some(item => item.in === "querystring" && item.contentType === "application/json");
+  const query = jsonQuery ? encodeURIComponent(JSON.stringify(parts.query)) : search.toString();
   return new Request(`${serverBaseUrl}${path}${query ? `?${query}` : ""}`, {
-    method: operation.method.toUpperCase(),
+    method: /^(get|put|post|delete|options|head|patch|trace|query)$/.test(operation.method) ? operation.method.toUpperCase() : operation.method,
     headers,
     body: hasBody ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,
   });

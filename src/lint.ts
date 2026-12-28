@@ -1,6 +1,6 @@
-import { type HttpMethod, httpMethods } from "./core.js";
+import { type HttpMethod, operationEntries } from "./core.js";
 import { asRecord } from "./emit.js";
-import { listPathItems, pointerTo, resolvePointer } from "./json.js";
+import { resolveMediaTypes, listPathItems, pointerTo, resolvePointer } from "./json.js";
 
 export interface LintIssue {
   rule: string;
@@ -108,7 +108,7 @@ export function lintOpenApiDocument(document: unknown, rules: LintRules, source:
     return [{ rule: "document", message: "The document is not an object.", path: "#" }];
   }
   const fileOf = source.fileOf ?? (() => undefined);
-  const operations = listOperations(root, fileOf);
+  const operations = listOperations(resolveMediaTypes(root), fileOf);
   const reports: LintReport[] = [];
   const report = (issue: LintReport): void => {
     reports.push(issue);
@@ -170,12 +170,9 @@ function listOperations(
 ): LintOperation[] {
   const operations: LintOperation[] = [];
   for (const [path, pathItem] of listPathItems(root)) {
-    for (const method of httpMethods) {
-      const operation = asRecord(pathItem[method]);
-      if (operation) {
-        const pointer = pointerTo("#/paths", path, method);
-        operations.push({ method, path, pointer, operation, pathItem, file: fileOf(pointer) });
-      }
+    for (const { method, operation, segments } of operationEntries(pathItem)) {
+      const pointer = pointerTo("#/paths", path, ...segments);
+      operations.push({ method, path, pointer, operation, pathItem, file: fileOf(pointer) });
     }
   }
   return operations;
@@ -505,7 +502,9 @@ function visitSchema(value: unknown, path: string, visit: SchemaVisitor): void {
 
 function visitContent(value: unknown, path: string, visit: SchemaVisitor): void {
   for (const [mediaType, media] of Object.entries(asRecord(value) ?? {})) {
-    visitSchema(asRecord(media)?.schema, pointerTo(path, mediaType, "schema"), visit);
+    for (const key of ["schema", "itemSchema"]) {
+      visitSchema(asRecord(media)?.[key], pointerTo(path, mediaType, key), visit);
+    }
   }
 }
 
@@ -535,12 +534,8 @@ function visitPathItem(value: unknown, path: string, visit: SchemaVisitor): void
     });
   };
   visitParameters(pathItem.parameters, path);
-  for (const method of httpMethods) {
-    const operation = asRecord(pathItem[method]);
-    if (!operation) {
-      continue;
-    }
-    const base = pointerTo(path, method);
+  for (const { operation, segments } of operationEntries(pathItem)) {
+    const base = pointerTo(path, ...segments);
     visitParameters(operation.parameters, base);
     visitContent(asRecord(operation.requestBody)?.content, pointerTo(base, "requestBody", "content"), visit);
     for (const [status, response] of Object.entries(asRecord(operation.responses) ?? {})) {
@@ -557,6 +552,11 @@ function visitDocumentSchemas(root: Record<string, unknown>, visit: SchemaVisito
     }
   };
   each("schemas", visitSchema);
+  each("mediaTypes", (value, path) => {
+    for (const key of ["schema", "itemSchema"]) {
+      visitSchema(asRecord(value)?.[key], pointerTo(path, key), visit);
+    }
+  });
   each("parameters", visitParameter);
   each("headers", visitParameter);
   each("requestBodies", (value, path) => visitContent(asRecord(value)?.content, pointerTo(path, "content"), visit));

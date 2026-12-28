@@ -1655,16 +1655,14 @@ describe("strict objects", () => {
 });
 
 describe("OpenAPI 3.2", () => {
-  it("converts with the 3.1 dialect and warns on what it skips", async () => {
+  it("converts QUERY with the 3.1 dialect", async () => {
     const doc = {
       ...specWithSchemas({ A: { type: ["string", "null"] } }, {}, "3.2.0"),
       paths: { "/a": { query: { operationId: "queryA", responses: { "204": { description: "OK" } } } } },
     };
     const result = convertOpenApiToZod(doc);
     expect(result.diagnostics.some((item) => item.level === "error")).toBe(false);
-    expect(result.diagnostics).toContainEqual(
-      expect.objectContaining({ code: "unsupported.method", path: "#/paths/~1a/query" }),
-    );
+    expect(result.diagnostics).toEqual([]);
     const { ASchema } = await importGenerated(doc);
     expect(ASchema!.safeParse("x").success).toBe(true);
     expect(ASchema!.safeParse(null).success).toBe(true);

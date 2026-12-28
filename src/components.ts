@@ -15,6 +15,7 @@ import {
   uniqueName,
   zodObjectExpression,
 } from "./emit.js";
+import { objectPropertyNames } from "./input.js";
 import { convertSchema, schemaHasDefault } from "./schema.js";
 
 export function metadataExpression(
@@ -29,6 +30,20 @@ export function metadataExpression(
 
   if (typeof documentObject.openapi === "string") {
     metadata.openapi = documentObject.openapi;
+  }
+  if (typeof documentObject.$self === "string") {
+    metadata.$self = documentObject.$self;
+  }
+  const schemes: Record<string, unknown> = {};
+  for (const [name, raw] of Object.entries(asRecord(asRecord(documentObject.components)?.securitySchemes) ?? {})) {
+    const scheme = asRecord(raw);
+    const device = asRecord(asRecord(scheme?.flows)?.deviceAuthorization);
+    if (device && scheme?.type === "oauth2") {
+      schemes[name] = { type: "oauth2", flows: { deviceAuthorization: device } };
+    }
+  }
+  if (Object.keys(schemes).length) {
+    metadata.securitySchemes = schemes;
   }
   const info = asRecord(documentObject.info);
   if (info) {
@@ -63,6 +78,9 @@ export function metadataExpression(
           return undefined;
         }
         const output: Record<string, unknown> = { url: object.url };
+        if (typeof object.name === "string") {
+          output.name = object.name;
+        }
         if (typeof object.description === "string") {
           output.description = object.description;
         }
@@ -85,6 +103,11 @@ export function metadataExpression(
           return undefined;
         }
         const output: Record<string, unknown> = { name: object.name };
+        for (const key of ["summary", "parent", "kind"]) {
+          if (typeof object[key] === "string") {
+            output[key] = object[key];
+          }
+        }
         if (typeof object.description === "string") {
           output.description = object.description;
         }
@@ -215,6 +238,7 @@ export interface ConvertedParameter {
   schema: string;
   required: boolean;
   serialization?: string;
+  queryFields?: string[];
 }
 
 export function convertParameter(parameter: unknown, path: string, shared: SharedContext): ConvertedParameter {
@@ -228,6 +252,7 @@ export function convertParameter(parameter: unknown, path: string, shared: Share
       name: targetIn === "header" ? targetName.toLowerCase() : targetName,
       location: location ?? "query",
       schema: refName,
+      queryFields: target ? queryFields(target, shared) : undefined,
       required: targetIn === "path" || target?.required === true,
       serialization: target ? parameterSerializationExpression(target, targetIn, targetName) : undefined,
     };
@@ -249,12 +274,28 @@ export function convertParameter(parameter: unknown, path: string, shared: Share
       diagnostic("invalid.parameter", `Unsupported parameter location "${rawIn}".`, `${path}/in`, shared.options),
     );
   }
-  validateParameterSerialization(object, rawIn, path, shared);
+  if (rawIn !== "querystring") {
+    validateParameterSerialization(object, rawIn, path, shared);
+  } else if (Object.keys(asRecord(object.content) ?? {}).length !== 1) {
+    shared.diagnostics.push(
+      diagnostic(
+        "invalid.parameter",
+        "A querystring parameter requires exactly one content type.",
+        path,
+        shared.options,
+      ),
+    );
+  }
   let schema: string;
   if (object.schema !== undefined) {
     schema = convertSchema(object.schema, schemaContext(shared, `${path}/schema`));
   } else {
-    const contentSchema = schemaFromContent(object.content, `${path}/content`, shared);
+    const contentSchema = schemaFromContent(
+      object.content,
+      `${path}/content`,
+      shared,
+      rawIn === "querystring" ? ["application/x-www-form-urlencoded", "application/json"] : undefined,
+    );
     schema = contentSchema ?? "z.unknown()";
     if (!contentSchema) {
       shared.diagnostics.push(
@@ -277,11 +318,20 @@ export function convertParameter(parameter: unknown, path: string, shared: Share
   const key = rawIn === "header" ? rawName.toLowerCase() : rawName;
   return {
     name: key,
+    queryFields: queryFields(object, shared),
     location: location ?? "query",
     schema,
     required,
     serialization: parameterSerializationExpression(object, rawIn, rawName),
   };
+}
+
+function queryFields(parameter: Record<string, unknown>, shared: SharedContext): string[] | undefined {
+  if (parameter.in !== "querystring") {
+    return undefined;
+  }
+  const media = Object.values(asRecord(parameter.content) ?? {})[0];
+  return [...(objectPropertyNames(asRecord(media)?.schema ?? parameter.schema, shared.components, 0) ?? [])];
 }
 
 function convertHeader(header: unknown, _name: string, path: string, shared: SharedContext): string {
@@ -459,6 +509,7 @@ function parameterLocation(value: string): ConvertedParameter["location"] | unde
   switch (value) {
     case "path":
       return "params";
+    case "querystring":
     case "query":
       return "query";
     case "header":
@@ -516,6 +567,11 @@ function parameterSerializationExpression(
     in: location,
     name,
   };
+  if (location === "querystring") {
+    metadata.contentType = Object.keys(asRecord(parameter.content) ?? {})[0];
+    metadata.required = parameter.required === true;
+    return literalObjectExpression(metadata, 0);
+  }
   let hasExplicitSerialization = false;
   for (const key of ["style", "explode", "allowReserved", "allowEmptyValue"] as const) {
     if (parameter[key] !== undefined) {
@@ -536,12 +592,17 @@ function validateHeaderSerialization(header: Record<string, unknown>, path: stri
   }
 }
 
-function schemaFromContent(content: unknown, path: string, shared: SharedContext): string | undefined {
+function schemaFromContent(
+  content: unknown,
+  path: string,
+  shared: SharedContext,
+  mediaTypes = shared.options.mediaTypes,
+): string | undefined {
   const object = asRecord(content);
   if (!object) {
     return undefined;
   }
-  const matching = shared.options.mediaTypes.filter((mediaType) => object[mediaType] !== undefined);
+  const matching = mediaTypes.filter((mediaType) => object[mediaType] !== undefined);
   if (matching.length !== 1) {
     shared.diagnostics.push(
       diagnostic(

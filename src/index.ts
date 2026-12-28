@@ -66,6 +66,7 @@ function generatedFile(lines: string[]): string {
 const helperExportNames = [
   "__sdksmithStableJson",
   "__sdksmithOneOf",
+  "__sdksmithDiscriminator",
   "__sdksmithUniqueItems",
   "__sdksmithPropertyNames",
   "__sdksmithPatternProperties",

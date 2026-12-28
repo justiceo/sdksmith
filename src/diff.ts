@@ -1,6 +1,6 @@
-import { type HttpMethod, httpMethods } from "./core.js";
+import { type HttpMethod, operationEntries } from "./core.js";
 import { asRecord } from "./emit.js";
-import { jsonEqual, listPathItems, pointerTo, resolvePointer } from "./json.js";
+import { resolveMediaTypes, jsonEqual, listPathItems, pointerTo, resolvePointer } from "./json.js";
 
 export interface ApiChange {
   /** breaking: a client written against the old document can stop working. */
@@ -99,8 +99,8 @@ export function diffOpenApiDocuments(before: unknown, after: unknown): ApiChange
     throw new Error("Both documents must be OpenAPI objects.");
   }
   const state: DiffState = {
-    before: beforeDocument,
-    after: afterDocument,
+    before: resolveMediaTypes(beforeDocument),
+    after: resolveMediaTypes(afterDocument),
     changes: [],
     seen: { request: new WeakMap(), response: new WeakMap() },
     probing: [],
@@ -149,12 +149,9 @@ function operationKey(method: string, path: string): string {
 function listOperations(document: Json): Map<string, OperationEntry> {
   const operations = new Map<string, OperationEntry>();
   for (const [path, pathItem] of listPathItems(document).sort(([left], [right]) => compareText(left, right))) {
-    for (const method of httpMethods) {
-      const operation = asRecord(pathItem[method]);
-      if (operation) {
-        const pointer = pointerTo("#/paths", path, method);
-        operations.set(operationKey(method, path), { method, path, pointer, operation, pathItem });
-      }
+    for (const { method, operation, segments } of operationEntries(pathItem)) {
+      const pointer = pointerTo("#/paths", path, ...segments);
+      operations.set(operationKey(method, path), { method, path, pointer, operation, pathItem });
     }
   }
   return operations;
