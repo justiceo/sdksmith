@@ -331,7 +331,7 @@ function queryFields(parameter: Record<string, unknown>, shared: SharedContext):
   if (parameter.in !== "querystring") {
     return undefined;
   }
-  const media = Object.values(asRecord(parameter.content) ?? {})[0];
+  const [media] = Object.values(asRecord(parameter.content) ?? {});
   return [...(objectPropertyNames(asRecord(media)?.schema ?? parameter.schema, shared.components, 0) ?? [])];
 }
 
