@@ -71,13 +71,35 @@ export function sourceOf(sources: ReadonlyMap<string, string>, path: string): st
   return undefined;
 }
 
-/** Each path of a document with its path item. A `$ref` there is refused, as the converter does: skipping it would hide its operations. */
-export function listPathItems(document: Record<string, unknown>): [string, Record<string, unknown>][] {
-  return Object.entries(asRecord(document.paths) ?? {}).flatMap(([path, value]) => {
-    const pathItem = asRecord(value);
-    if (pathItem?.$ref !== undefined) {
-      throw new Error(`Path item $ref is not supported: ${pointerTo("#/paths", path)}`);
+/** Resolve local path item chains. Local siblings take precedence over referenced fields. */
+export function listPathItems(
+  document: Record<string, unknown>,
+  section = "paths",
+  report?: (path: string, ref: string, message: string) => void,
+): [string, Record<string, unknown>][] {
+  const items: [string, Record<string, unknown>][] = [];
+  for (const [name, value] of Object.entries(asRecord(document[section]) ?? {})) {
+    let item = asRecord(value);
+    const seen = new Set<string>();
+    while (item && typeof item.$ref === "string") {
+      const { $ref, ...siblings } = item;
+      const target = asRecord(resolvePointer(document, $ref));
+      if (!target || seen.has($ref)) {
+        const path = pointerTo("#", section, name, "$ref");
+        const message = `${seen.has($ref) ? "Cyclic" : "Unresolved"} path item $ref at ${path} (${$ref}).`;
+        if (!report) {
+          throw new Error(message);
+        }
+        report(path, $ref, message);
+        item = undefined;
+        break;
+      }
+      seen.add($ref);
+      item = { ...target, ...siblings };
     }
-    return pathItem ? [[path, pathItem]] : [];
-  });
+    if (item) {
+      items.push([name, item]);
+    }
+  }
+  return items;
 }

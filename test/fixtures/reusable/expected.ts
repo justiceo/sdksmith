@@ -88,13 +88,13 @@ export type ReadItemInput = z.output<typeof readItemOperation.request.params>;
 export const routes = [createItemOperation, readItemOperation] as const;
 type GeneratedRouteOperation = { method: string; path: string; request?: unknown };
 export type RouteOperation = typeof routes[number] extends never ? GeneratedRouteOperation : typeof routes[number];
-export type RouteMatchSuccess = { success: true; operation: RouteOperation; params: unknown; query: unknown; headers: unknown; cookies: unknown; body: unknown };
-export type RouteMatchError =
+export type RouteMatchSuccess<Op extends GeneratedRouteOperation = RouteOperation> = { success: true; operation: Op; params: unknown; query: unknown; headers: unknown; cookies: unknown; body: unknown };
+export type RouteMatchError<Op extends GeneratedRouteOperation = RouteOperation> =
   | { code: "notFound"; message: string }
-  | { code: "validation"; message: string; operation: RouteOperation; location: "params" | "query" | "headers" | "cookies" | "body"; issues: z.core.$ZodIssue[] }
-  | { code: "body"; message: string; operation: RouteOperation; cause: unknown };
-export type RouteMatchFailure = { success: false; error: RouteMatchError };
-export type RouteMatchResult = RouteMatchSuccess | RouteMatchFailure;
+  | { code: "validation"; message: string; operation: Op; location: "params" | "query" | "headers" | "cookies" | "body"; issues: z.core.$ZodIssue[] }
+  | { code: "body"; message: string; operation: Op; cause: unknown };
+export type RouteMatchFailure<Op extends GeneratedRouteOperation = RouteOperation> = { success: false; error: RouteMatchError<Op> };
+export type RouteMatchResult<Op extends GeneratedRouteOperation = RouteOperation> = RouteMatchSuccess<Op> | RouteMatchFailure<Op>;
 export type RouteRequest = {
   method: string;
   url?: string;
@@ -109,7 +109,7 @@ export type RouteRequest = {
 };
 type RouteMatcherNode = { operation?: RouteOperation; literals: Record<string, RouteMatcherNode>; param?: { name: string; node: RouteMatcherNode } };
 type RouteMatcher = { exact: Record<string, RouteOperation>; dynamic: Record<string, Record<number, RouteMatcherNode>> };
-export type RouteCandidate = { operation: RouteOperation; params: Record<string, unknown>; decodeFailed: boolean };
+export type RouteCandidate<Op extends GeneratedRouteOperation = RouteOperation> = { operation: Op; params: Record<string, unknown>; decodeFailed: boolean };
 export type RouteParseOptions = { readBody?: boolean; body?: z.ZodType };
 type RouteValueLocation = "params" | "query" | "headers" | "cookies";
 type RouteRequestSchemas = Partial<Record<RouteValueLocation, z.ZodType>> & {
@@ -137,7 +137,7 @@ export function findRoute(request: RouteRequest): RouteCandidate | undefined {
 }
 
 /** Validates a matched request's parts. `body` replaces the operation's body schema (a refined one, say). */
-export async function parseRoute(request: RouteRequest, candidate: RouteCandidate, options: RouteParseOptions = {}): Promise<RouteMatchResult> {
+export async function parseRoute<Op extends GeneratedRouteOperation>(request: RouteRequest, candidate: RouteCandidate<Op>, options: RouteParseOptions = {}): Promise<RouteMatchResult<Op>> {
   const operation = candidate.operation;
   if (candidate.decodeFailed) {
     return {
@@ -301,8 +301,8 @@ function routeCookieValues(request: RouteRequest, headers: Record<string, unknow
   return cookies;
 }
 
-async function routeBodyValue(request: RouteRequest, operation: RouteOperation, readBody: boolean): Promise<{ success: true; value: unknown } | RouteMatchFailure> {
-  if (!readBody) return { success: true, value: undefined };
+async function routeBodyValue<Op extends GeneratedRouteOperation>(request: RouteRequest, operation: Op, readBody: boolean): Promise<{ success: true; value: unknown } | RouteMatchFailure<Op>> {
+  if (!readBody || (request.body === null && typeof request.json === "function")) return { success: true, value: undefined };
   if (typeof request.json === "function" && request.bodyUsed !== true) {
     try {
       return { success: true, value: await request.json() };
@@ -313,7 +313,7 @@ async function routeBodyValue(request: RouteRequest, operation: RouteOperation, 
   return { success: true, value: request.body };
 }
 
-function validateRouteInput(operation: RouteOperation, location: "params" | "query" | "headers" | "cookies" | "body", schema: z.ZodType | undefined, value: unknown): { success: true; value: unknown } | RouteMatchFailure {
+function validateRouteInput<Op extends GeneratedRouteOperation>(operation: Op, location: "params" | "query" | "headers" | "cookies" | "body", schema: z.ZodType | undefined, value: unknown): { success: true; value: unknown } | RouteMatchFailure<Op> {
   if (!schema) return { success: true, value };
   const result = schema.safeParse(value);
   if (result.success) return { success: true, value: result.data };

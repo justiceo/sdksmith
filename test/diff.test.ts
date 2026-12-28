@@ -542,12 +542,12 @@ describe("diffOpenApiDocuments", () => {
     expect(diffOpenApiDocuments(tree("Branch"), tree("Group"))).toEqual([]);
   });
 
-  it("refuses a path item that is a $ref, whose operations it would miss", () => {
+  it("reports an unresolved path item reference", () => {
     expect(() =>
       changes((doc) => {
         doc.paths["/pets"] = { $ref: "#/components/pathItems/Pets" };
       }),
-    ).toThrow("Path item $ref is not supported: #/paths/~1pets");
+    ).toThrow("Unresolved path item $ref at #/paths/~1pets/$ref");
   });
 
   it("reports a keyword it does not analyse as breaking rather than miss it", () => {

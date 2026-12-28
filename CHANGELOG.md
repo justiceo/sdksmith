@@ -14,6 +14,7 @@ This project follows semantic versioning. Patch releases contain compatible bug 
 ### Added
 
 - Named enums with descriptions, public generation with `--exclude-internal`, schema tags, metadata keywords, logo and MCP icons.
+- Typed webhook schemas and `parseWebhook`, local path item references in generation, lint and diff, and validation of static `unevaluatedProperties: false` constraints.
 
 ## 0.9.0
 

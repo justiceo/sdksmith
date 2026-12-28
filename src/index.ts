@@ -103,7 +103,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     );
   }
   const paths = asRecord(documentObject?.paths) ?? {};
-  if (Object.keys(paths).length === 0) {
+  if (Object.keys(paths).length === 0 && !Object.keys(asRecord(documentObject?.webhooks) ?? {}).length) {
     diagnostics.push(diagnostic("empty.paths", "No paths were found.", "#/paths", resolved));
   }
 
@@ -164,7 +164,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
   });
   schemaLines.push(...reusable.lines);
 
-  const operations = convertOperations(documentObject, {
+  const operationContext = {
     components: asRecord(documentObject?.components) ?? {},
     schemas,
     names,
@@ -176,7 +176,18 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     options: resolved,
     reusableNames: reusable,
     securityNames: reusable.securityNames,
-  });
+  };
+  const operations = convertOperations(documentObject, operationContext);
+  const hooks = convertOperations(documentObject, operationContext, "webhooks", operations.exportNames);
+  operations.lines.push(...hooks.lines);
+  const hasWebhooks = hooks.exportNames.length > 0;
+  const routerImports = [...(resolved.includeRouteMap ? operations.exportNames : []), ...hooks.exportNames];
+  const routerCode = () => [
+    "",
+    ...(resolved.includeRouteMap ? [`export const routes = [${operations.exportNames.join(", ")}] as const;`] : []),
+    ...(hasWebhooks ? [`export const webhooks = [${hooks.exportNames.join(", ")}] as const;`] : []),
+    ...routeHelperCode(resolved.includeRouteMap, hasWebhooks),
+  ];
 
   const includeServer = resolved.includeServer && resolved.includeRouteMap;
   if (resolved.includeServer && !resolved.includeRouteMap) {
@@ -200,10 +211,8 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
   if (resolved.outputMode === "singleFile") {
     const lines = ['import * as z from "zod";', ...schemaLines, ...operations.lines];
 
-    if (resolved.includeRouteMap) {
-      lines.push("");
-      lines.push(`export const routes = [${operations.exportNames.join(", ")}] as const;`);
-      lines.push(...routeHelperCode());
+    if (resolved.includeRouteMap || hasWebhooks) {
+      lines.push(...routerCode());
     }
 
     if (includeServer) {
@@ -296,14 +305,12 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     { path: "api/operations.ts", contents: generatedFile(operationsOutputLines) },
   ];
 
-  if (resolved.includeRouteMap) {
+  if (resolved.includeRouteMap || hasWebhooks) {
     const routerLines = ['import * as z from "zod";'];
-    if (operations.exportNames.length > 0) {
-      routerLines.push(`import { ${operations.exportNames.join(", ")} } from "./operations";`);
+    if (routerImports.length > 0) {
+      routerLines.push(`import { ${routerImports.join(", ")} } from "./operations";`);
     }
-    routerLines.push("");
-    routerLines.push(`export const routes = [${operations.exportNames.join(", ")}] as const;`);
-    routerLines.push(...routeHelperCode());
+    routerLines.push(...routerCode());
     outputs.push({ path: "api/router.ts", contents: generatedFile(routerLines) });
   }
 

@@ -1,4 +1,4 @@
-import { resolvePointer } from "./json.js";
+import { resolvePointer, listPathItems } from "./json.js";
 import { httpMethods, type ResolvedOptions } from "./core.js";
 import { type ConversionDiagnostic, diagnostic } from "./diagnostics.js";
 import { asRecord, requirementSchemeNames, unescapePointer } from "./emit.js";
@@ -15,6 +15,15 @@ export function filterDocument(
   options: ResolvedOptions,
   diagnostics: ConversionDiagnostic[],
 ): Record<string, unknown> {
+  const report = (path: string, ref: string, message: string) =>
+    diagnostics.push(
+      diagnostic(ref.startsWith("#") ? "invalid.ref" : "unsupported.externalRef", message, path, options),
+    );
+  document = {
+    ...document,
+    paths: Object.fromEntries(listPathItems(document, "paths", report)),
+    webhooks: Object.fromEntries(listPathItems(document, "webhooks", report)),
+  };
   if (!hasOperationFilter(options)) {
     return document;
   }
@@ -102,7 +111,15 @@ function prunedComponents(
     return undefined;
   }
   const reached = new Map<string, Set<string>>(prunedKinds.map((kind) => [kind, new Set<string>()]));
-  const stack: unknown[] = [keptPaths];
+  const stack: unknown[] = [keptPaths, document.webhooks];
+  for (const item of Object.values(asRecord(document.webhooks) ?? {})) {
+    for (const method of httpMethods) {
+      const requirements = asRecord(asRecord(item)?.[method])?.security;
+      if (Array.isArray(requirements)) {
+        security.push(...requirements);
+      }
+    }
+  }
   for (const [name, schema] of Object.entries(asRecord(components.schemas) ?? {})) {
     if (tagsOf(schema).some((tag) => options.includeTags.includes(tag))) {
       reached.get("schemas")!.add(name);

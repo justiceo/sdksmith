@@ -26,10 +26,10 @@ describe("lintOpenApiDocument", () => {
     expect(lintOpenApiDocument(document, {})).toEqual([]);
   });
 
-  it("refuses a path item that is a $ref, whose operations it would miss", () => {
+  it("reports an unresolved path item reference", () => {
     const document = documentWith({ "/pets": { $ref: "#/components/pathItems/Pets" } });
 
-    expect(() => lint(document, { summary: true })).toThrow("Path item $ref is not supported");
+    expect(() => lint(document, { summary: true })).toThrow("Unresolved path item $ref");
   });
 
   it("requires a unique operationId that is an identifier", () => {

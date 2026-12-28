@@ -605,6 +605,8 @@ OpenAPI document surfaces:
 | Keywords beside `$ref` | exact (3.1)/ignored (3.0) | In 3.1, `description` and `default` apply, constraints (`maxLength`, `minimum`, `pattern`...) become `.check(...)`, and `properties`/`required` merge with the target; annotations are ignored. On a lazy (recursive) or transformed target, a `.check()` constraint validates but is missing from `z.toJSONSchema`. In 3.0 they are ignored, as the spec says, with an `unsupported.refSibling` warning. |
 | External `$ref` | unsupported | No filesystem or network reference loading. |
 | `paths` and operations | exact | Generates operation exports and optional aggregate `routes`. |
+| Local path item `$ref` and `components.pathItems` | exact | Conversion, filters, lint and diff follow chains. Fields at the use site take precedence. |
+| `webhooks` | helper-backed | The router exports `webhooks` and `await parseWebhook(name, request)`. Check the signature first and pass an unread request (or parsed body). Check `result.success` for typed parts or `result.error`. Path filters preserve webhooks and their dependencies. |
 | Path/query/header/cookie parameters | exact | Validators expect already-parsed values. |
 | Non-default parameter serialization | metadata-only/unsupported | Metadata may be preserved; raw wire parsing is not generated. |
 | Request bodies and responses | exact | Selected media types default to `application/json`. |
@@ -638,7 +640,7 @@ JSON Schema and OpenAPI schema keywords:
 | `if`, `then`, `else`, `not` | helper-backed | Tests the original input, including branches that specify only `required`. These checks do not refine the inferred TypeScript type. |
 | Boolean schemas (3.1+) | exact | `true` accepts any value and `false` rejects every value. |
 | `dependentRequired`, `dependentSchemas` | helper-backed | Uses generated object refinements. |
-| `unevaluatedProperties`, `unevaluatedItems` | unsupported | Requires full JSON Schema evaluation state. |
+| `unevaluatedProperties: false` | helper-backed | Rejects extra keys when the evaluated names are static, including through `$ref` and `allOf`. Dynamic sets and `unevaluatedItems` still produce warnings. |
 | Complex discriminator mappings | unsupported | Diagnosed when behavior cannot be represented safely. |
 
 This package is a converter, not a complete OpenAPI validator or HTTP parser. Generated request validators operate on parsed JavaScript values, not raw query strings, path strings, headers, or cookies.

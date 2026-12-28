@@ -30,7 +30,7 @@ export function convertSchema(schema: unknown, context: ConvertContext): string 
     const object = asRecord(schema);
     const extension = object ? context.names.enums?.get(object) : undefined;
     return describeExpression(
-      convertSchemaInner(schema, context),
+      applyUnevaluated(convertSchemaInner(schema, context), object, context),
       extension?.description ?? object?.description,
       context.options,
     );
@@ -70,17 +70,6 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
       "nullable is an OpenAPI 3.0 keyword; use a type array including null in OpenAPI 3.1.",
       `${context.path}/nullable`,
     );
-  }
-
-  for (const keyword of ["unevaluatedProperties", "unevaluatedItems"] as const) {
-    if (object[keyword] !== undefined) {
-      addDiagnostic(
-        context,
-        "unsupported.keyword",
-        `${keyword} requires JSON Schema evaluation state and is not supported.`,
-        `${context.path}/${keyword}`,
-      );
-    }
   }
 
   const parts: string[] = [];
@@ -129,6 +118,73 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
     expression = `z.unknown().refine((value) => !${forbidden}.safeParse(value).success, "Value matches a forbidden schema.").pipe(${expression})`;
   }
   return applyDefault(applyConditional(expression, object, context), object, context);
+}
+
+// unevaluatedProperties sees successful evaluations across allOf and refs. Check before object parsers strip keys.
+function applyUnevaluated(
+  expression: string,
+  schema: Record<string, unknown> | undefined,
+  context: ConvertContext,
+): string {
+  if (!schema) {
+    return expression;
+  }
+  for (const keyword of ["unevaluatedItems", "unevaluatedProperties"] as const) {
+    if (schema[keyword] === undefined) {
+      continue;
+    }
+    if (keyword === "unevaluatedProperties" && schema[keyword] === false) {
+      const keys = staticProperties(schema, context);
+      if (keys) {
+        return `z.unknown().refine((value) => !value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).every((key) => (${JSON.stringify([...keys].sort())} as string[]).includes(key)), "Unexpected unevaluated property.").pipe(${expression})`;
+      }
+    }
+    addDiagnostic(
+      context,
+      "unsupported.keyword",
+      `${keyword} requires JSON Schema evaluation state and is not supported.`,
+      `${context.path}/${keyword}`,
+    );
+  }
+  return expression;
+}
+
+function staticProperties(schema: Record<string, unknown>, context: ConvertContext): Set<string> | undefined {
+  const keys = new Set<string>();
+  const seen = new Set<object>();
+  const stack: unknown[] = [schema];
+  while (stack.length) {
+    const value = stack.pop();
+    if (typeof value === "boolean") {
+      continue;
+    }
+    const object = asRecord(value);
+    if (!object) {
+      return undefined;
+    }
+    if (seen.has(object)) {
+      continue;
+    }
+    seen.add(object);
+    if (
+      ["patternProperties", "dependentSchemas", "oneOf", "anyOf", "if", "$dynamicRef"].some(
+        (key) => object[key] !== undefined,
+      ) ||
+      (object.additionalProperties !== undefined && object.additionalProperties !== false)
+    ) {
+      return undefined;
+    }
+    if (typeof object.$ref === "string") {
+      stack.push(refTargetSchema(object.$ref, context));
+    }
+    if (Array.isArray(object.allOf)) {
+      stack.push(...object.allOf);
+    }
+    for (const key of Object.keys(asRecord(object.properties) ?? {})) {
+      keys.add(key);
+    }
+  }
+  return keys;
 }
 
 function intersection(left: string, right: string): string {
@@ -893,6 +949,8 @@ const annotationKeywords = new Set([
   "readOnly",
   "writeOnly",
   "$comment",
+  "unevaluatedProperties",
+  "unevaluatedItems",
   "$anchor",
   "$defs",
   "$id",

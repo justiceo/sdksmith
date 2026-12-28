@@ -43,36 +43,34 @@ export interface OperationsResult {
 export function convertOperations(
   documentObject: Record<string, unknown> | undefined,
   shared: SharedContext & { securityNames: Map<string, string> },
+  section: "paths" | "webhooks" = "paths",
+  reservedNames: string[] = [],
 ): OperationsResult {
-  const paths = asRecord(documentObject?.paths) ?? {};
+  const webhook = section === "webhooks";
+  const paths = asRecord(documentObject?.[section]) ?? {};
   const globalSecurity = Array.isArray(documentObject?.security) ? documentObject.security : undefined;
   const lines: string[] = [];
   const exportNames: string[] = [];
   const entries: OperationEntry[] = [];
-  const usedNames = new Map<string, number>();
+  const usedNames = new Map<string, number>(reservedNames.map((name) => [name, 1]));
   const schemaTypeNames = shared.options.includeInferredTypes ? [...shared.names.typeNames.values()] : [];
   const usedTypeNames = new Map<string, number>(schemaTypeNames.map((name) => [name, 1]));
 
   for (const pathKey of Object.keys(paths).sort()) {
-    if (!pathKey.startsWith("/")) {
+    if (!webhook && !pathKey.startsWith("/")) {
       shared.diagnostics.push(
-        diagnostic("invalid.path", "Path keys must start with /.", `#/paths/${escapePointer(pathKey)}`, shared.options),
+        diagnostic(
+          "invalid.path",
+          "Path keys must start with /.",
+          `#/${section}/${escapePointer(pathKey)}`,
+          shared.options,
+        ),
       );
       continue;
     }
     const pathItem = asRecord(paths[pathKey]);
     if (!pathItem) {
       continue;
-    }
-    if (pathItem.$ref !== undefined) {
-      shared.diagnostics.push(
-        diagnostic(
-          "unsupported.pathItemRef",
-          "Path item $ref is not supported.",
-          `#/paths/${escapePointer(pathKey)}/$ref`,
-          shared.options,
-        ),
-      );
     }
     // OpenAPI 3.2 adds the QUERY method and arbitrary methods under additionalOperations.
     for (const key of ["query", "additionalOperations"] as const) {
@@ -81,7 +79,7 @@ export function convertOperations(
           diagnostic(
             "unsupported.method",
             `${key === "query" ? "The QUERY method" : "additionalOperations"} is not supported; skipping it.`,
-            `#/paths/${escapePointer(pathKey)}/${key}`,
+            `#/${section}/${escapePointer(pathKey)}/${key}`,
             shared.options,
           ),
         );
@@ -95,13 +93,17 @@ export function convertOperations(
       if (operation.deprecated === true && !shared.options.includeDeprecated) {
         continue;
       }
-      const operationPath = `#/paths/${escapePointer(pathKey)}/${method}`;
+      const operationPath = `#/${section}/${escapePointer(pathKey)}/${method}`;
       const baseName =
         typeof operation.operationId === "string" && operation.operationId.length > 0
           ? operation.operationId
-          : derivedOperationId(method, pathKey, shared, operationPath);
+          : webhook
+            ? `${method}${capitalize(pathKey)}`
+            : derivedOperationId(method, pathKey, shared, operationPath);
       const exportName = uniqueName(
-        sanitizeIdentifier(`${shared.options.operationNamePrefix}${baseName}${shared.options.operationNameSuffix}`),
+        sanitizeIdentifier(
+          `${webhook ? "webhook_" : ""}${shared.options.operationNamePrefix}${baseName}${shared.options.operationNameSuffix}`,
+        ),
         usedNames,
         `operations/${baseName}`,
         shared.diagnostics,

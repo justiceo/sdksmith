@@ -22,3 +22,39 @@ export async function generated(document: unknown, options: ConvertOpenApiToZodO
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+/** Compile generated code and a small consumer that exercises the public types. */
+export async function compileGenerated(document: unknown, options: ConvertOpenApiToZodOptions, usage: string) {
+  const dir = await mkdtemp(join(process.cwd(), ".generated-usage-"));
+  try {
+    const { outputs } = convertOpenApiToZod(document, options);
+    for (const output of [...outputs, { path: "usage.ts", contents: usage }]) {
+      const path = join(dir, output.path);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, output.contents);
+    }
+    const proc = Bun.spawn(
+      [
+        "node_modules/.bin/tsc",
+        "--strict",
+        "--skipLibCheck",
+        "--noEmit",
+        "--target",
+        "ES2022",
+        "--module",
+        "ESNext",
+        "--moduleResolution",
+        "bundler",
+        join(dir, "usage.ts"),
+        ...outputs.map((o) => join(dir, o.path)),
+      ],
+      { stdout: "pipe" },
+    );
+    const message = await new Response(proc.stdout).text();
+    if (await proc.exited) {
+      throw new Error(message);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
