@@ -103,30 +103,19 @@ it("removes internal declarations, required entries and parameter references onl
   expect(result.diagnostics).toContainEqual(expect.objectContaining({ level: "error", code: "invalid.ref" }));
 });
 
-it("keeps samples separate and adds only missing TypeScript to the public bundle", async () => {
-  const { codeSamples } = await generated(doc, { outputMode: "multiFile" }, "api/code-samples.ts");
-  expect(codeSamples["get-public"][0].source).toBe("print(1)");
+it("excludes internal items from the CLI bundle and ignores sample extensions in generated code", async () => {
   const { outputs } = convertOpenApiToZod(doc, { includeClient: true });
-  expect(outputs.filter((o) => o.contents.includes("print(1)")).map((o) => o.path)).toEqual(["api/code-samples.ts"]);
+  expect(outputs.filter((o) => o.contents.includes("print(1)")).map((o) => o.path)).toEqual([]);
   const dir = await mkdtemp(join(tmpdir(), "sdksmith-"));
   try {
     const input = join(dir, "in.json");
     const bundle = join(dir, "bundle.json");
     await writeFile(input, JSON.stringify(doc));
-    const proc = Bun.spawn([
-      "bun",
-      "src/cli.ts",
-      "--input",
-      input,
-      "--bundle",
-      bundle,
-      "--exclude-internal",
-      "--code-samples",
-    ]);
+    const proc = Bun.spawn(["bun", "src/cli.ts", "--input", input, "--bundle", bundle, "--exclude-internal"]);
     expect(await proc.exited).toBe(0);
     const { paths } = JSON.parse(await readFile(bundle, "utf8"));
     expect(paths["/hidden"]).toBeUndefined();
-    expect(paths["/public"].get["x-code-samples"][1].source).toContain("client.getpublic(");
+    expect(paths["/public"].get["x-code-samples"]).toHaveLength(1);
     expect(paths["/other"].get["x-codeSamples"]).toEqual([{ lang: "typescript", source: "custom" }]);
   } finally {
     await rm(dir, { recursive: true, force: true });

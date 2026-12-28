@@ -14,7 +14,6 @@ This project follows semantic versioning. Patch releases contain compatible bug 
 ### Added
 
 - Named enums with descriptions, public generation with `--exclude-internal`, schema tags, metadata keywords, logo and MCP icons.
-- Separate code sample exports and `--code-samples` for TypeScript examples in bundles.
 
 ## 0.9.0
 

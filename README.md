@@ -61,7 +61,6 @@ Useful flags:
 --strict-objects            Generate strict object schemas where possible.
 --media-type <value>        Include an additional request/response media type. Repeatable.
 --exclude-internal          Omit x-internal items from the generated API and bundle.
---code-samples              Add TypeScript client samples to --bundle.
 --exclude-deprecated        Skip deprecated operations and reusable components where possible.
 --fail-on-warning           Exit non-zero when warnings are emitted.
 --help                      Print CLI usage.
@@ -573,7 +572,6 @@ z.string().transform((value, ctx) => domainNameFormat(value, ctx, { "rejectSubdo
 | `x-internal: true` | path item, operation, parameter, component schema, property | `includeInternal: false` or `--exclude-internal` removes these. A remaining reference to a removed schema is an error. |
 | `x-logo`, `x-tags` | info | `openApiMetadata.info.logo` and `.tags`. The logo URL also supplies the MCP server icon. |
 | `x-tags` | component schema | `schemaTags` maps schema names to documentation tags. `includeTags` also retains these schemas and their dependencies. |
-| `x-codeSamples`, `x-code-samples` | operation | Handwritten samples go in a separate `code-samples.ts` beside the schemas, indexed by operation ID. `--code-samples` adds missing TypeScript examples to `--bundle` using the client names and example requests. |
 | `x-trim` | string schema | Trims the string before other checks (`.trim()`). |
 | `x-format-options` | string schema with a custom format | A JSON-safe object passed to the format's function. See [Custom string formats](#custom-string-formats). |
 | `x-error-message` | string or array schema | Custom Zod error messages. A string applies to `minLength`, `minItems` and `format` (the common "required" case); an object keyed by keyword (`minLength`, `maxLength`, `pattern`, `format`, `minItems`, `maxItems`) sets each one. |

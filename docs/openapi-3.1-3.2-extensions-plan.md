@@ -13,7 +13,6 @@ Six phases, each its own commit and releasable alone. Phase 1 goes first because
 - `x-internal` on operations, path items, parameters, schemas and properties: kept by default, removed with `includeInternal: false` / `--exclude-internal`. A public schema that needs an internal one is an error.
 - `x-logo`: `openApiMetadata.info.logo`, and the MCP server's icon.
 - `x-tags`: on a schema, [Redocly's meaning](https://redocly.com/docs/realm/author/reference/openapi-extensions/x-tags) (a docs section): emit a `schemaTags` map, and have `includeTags` keep matching schemas. Under `info`, as in the Medium and Twitter examples, it is a keyword list: metadata only.
-- `x-codeSamples` (also `x-code-samples`): export existing samples separately, so they stay out of client bundles. `--code-samples` adds a generated TypeScript client sample per operation to the `--bundle` file, never replacing a handwritten one.
 
 ## 3. OpenAPI 3.1
 - `webhooks`: typed schemas per webhook and `parseWebhook(name, request)`. Signature checks stay with the caller. Filters must keep schemas only webhooks use.

@@ -19,7 +19,7 @@ import {
   pureExpression,
   usedIdentifiers,
 } from "./emit.js";
-import { enumDeclarations, sampleOutput, tagsOf, addClientSamples } from "./extensions.js";
+import { enumDeclarations, tagsOf } from "./extensions.js";
 import { filterDocument, publicDocument } from "./filter.js";
 import { convertMcpFunctions, mcpWorkerLines } from "./mcp.js";
 import { mcpHelperCode } from "./mcp-helper.js";
@@ -76,14 +76,6 @@ const helperExportNames = [
 ];
 
 export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiToZodOptions = {}): ConversionResult {
-  return generate(document, options);
-}
-
-export function generate(
-  document: unknown,
-  options: ConvertOpenApiToZodOptions,
-  bundleSamples = false,
-): ConversionResult {
   const resolved = resolveOptions(options);
   const diagnostics: ConversionDiagnostic[] = [];
   const input = asRecord(document);
@@ -205,10 +197,6 @@ export function generate(
 
   const serverShared = { components: asRecord(documentObject?.components) ?? {}, schemas, options: resolved };
 
-  const sampleFiles = sampleOutput(operations, resolved);
-  if (bundleSamples && input) {
-    addClientSamples(operations, input, serverShared);
-  }
   if (resolved.outputMode === "singleFile") {
     const lines = ['import * as z from "zod";', ...schemaLines, ...operations.lines];
 
@@ -263,7 +251,7 @@ export function generate(
       });
     }
 
-    return { outputs: [...singleFileOutputs, ...sampleFiles], diagnostics };
+    return { outputs: singleFileOutputs, diagnostics };
   }
 
   const schemaOutputLines = ['import * as z from "zod";'];
@@ -369,5 +357,5 @@ export function generate(
     });
   }
 
-  return { outputs: [...outputs, ...sampleFiles], diagnostics };
+  return { outputs, diagnostics };
 }

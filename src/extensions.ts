@@ -1,10 +1,6 @@
-import { resolvePointer } from "./json.js";
-import type { NameMaps, ResolvedOptions, SharedContext } from "./core.js";
-import { clientEntries } from "./client.js";
+import type { NameMaps, ResolvedOptions } from "./core.js";
 import { type ConversionDiagnostic, diagnostic } from "./diagnostics.js";
 import { asRecord, jsonLiteral, propertyKey, sanitizeIdentifier, unescapePointer } from "./emit.js";
-import { operationExamples } from "./examples.js";
-import type { OperationEntry, OperationsResult } from "./operations.js";
 import { visitSchemas } from "./references.js";
 
 export function tagsOf(value: unknown): string[] {
@@ -102,58 +98,4 @@ export function enumDeclarations(
     lines.push("} as const;");
   });
   return lines;
-}
-
-const sampleKeys = ["x-codeSamples", "x-code-samples"];
-function samples(entry: OperationEntry): unknown[] {
-  return sampleKeys.flatMap((key) => (Array.isArray(entry.operation[key]) ? entry.operation[key] : []));
-}
-
-export function sampleOutput(
-  operations: OperationsResult,
-  options: ResolvedOptions,
-): { path: string; contents: string }[] {
-  const entries = operations.entries
-    .map((entry) => [entry.operationId, samples(entry)] as const)
-    .filter(([, items]) => items.length);
-  if (!entries.length) {
-    return [];
-  }
-  const directory =
-    options.outputMode === "singleFile"
-      ? options.outputFileName.slice(0, options.outputFileName.lastIndexOf("/") + 1)
-      : "api/";
-  return [
-    {
-      path: `${directory}code-samples.ts`,
-      contents: `// AUTO-GENERATED FILE. DO NOT EDIT.\n\nexport const codeSamples = ${JSON.stringify(Object.fromEntries(entries), null, 2)} as const;\n`,
-    },
-  ];
-}
-
-/** Only the CLI's private bundle copy is modified. */
-export function addClientSamples(
-  operations: OperationsResult,
-  document: Record<string, unknown>,
-  shared: Pick<SharedContext, "components" | "options" | "schemas">,
-): void {
-  const { options } = shared;
-  const module =
-    options.outputMode === "singleFile" ? `./${options.outputFileName.replace(/\.[cm]?tsx?$/, "")}` : "./api/client";
-  const server = Array.isArray(document.servers) ? asRecord(document.servers[0])?.url : undefined;
-  const baseUrl = typeof server === "string" ? server : "https://api.example.com";
-  for (const { fnName, entry } of clientEntries(operations, options, [])) {
-    if (samples(entry).some((sample) => /^(ts|typescript)$/i.test(String(asRecord(sample)?.lang)))) {
-      continue;
-    }
-    const key = sampleKeys.find((key) => Array.isArray(entry.operation[key])) ?? sampleKeys[0]!;
-    const request = operationExamples(entry, shared).request;
-    const source = `import { createClient } from ${JSON.stringify(module)};\n\nconst client = createClient({ baseUrl: ${JSON.stringify(baseUrl)} });\nconst result = await client.${fnName}(${JSON.stringify(request, null, 2)});\n`;
-    const target = asRecord(resolvePointer(document, entry.operationPath));
-    if (!target) {
-      continue;
-    }
-    const previous = target[key];
-    target[key] = [...(Array.isArray(previous) ? previous : []), { lang: "TypeScript", source }];
-  }
 }
