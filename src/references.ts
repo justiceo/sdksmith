@@ -1,4 +1,4 @@
-import { resolvePointer } from "./json.js";
+import { openApiNodes, resolvePointer } from "./json.js";
 import { getSchemas, isSupportedOpenApiVersion } from "./core.js";
 import type { ConversionDiagnostic } from "./diagnostics.js";
 import { asRecord, escapePointer, sanitizeIdentifier, unescapePointer } from "./emit.js";
@@ -35,9 +35,20 @@ export function visitSchemas(document: ObjectMap, visit: (schema: ObjectMap, pat
   interface Node {
     value: unknown;
     path: string;
-    kind: "schema" | "map" | "document";
+    kind: "schema" | "map";
   }
-  const stack: Node[] = [{ value: document, path: "#", kind: "document" }];
+  const stack: Node[] = [
+    { value: asRecord(document.components)?.schemas, path: "#/components/schemas", kind: "map" },
+    { value: document.$defs, path: "#/$defs", kind: "map" },
+  ];
+  for (const { kind, value, path } of openApiNodes(document)) {
+    if (kind === "contentOwner" || kind === "media") {
+      stack.push({ value: value.schema, path: `${path}/schema`, kind: "schema" });
+    }
+    if (kind === "media") {
+      stack.push({ value: value.itemSchema, path: `${path}/itemSchema`, kind: "schema" });
+    }
+  }
   while (stack.length) {
     const { value, path, kind } = stack.pop()!;
     if (!value || typeof value !== "object") {
@@ -53,22 +64,12 @@ export function visitSchemas(document: ObjectMap, visit: (schema: ObjectMap, pat
       let next: Node["kind"];
       if (kind === "map") {
         next = "schema";
-      } else if (kind === "schema") {
-        if (schemaMaps.has(key)) {
-          next = "map";
-        } else if (schemaFields.has(key)) {
-          next = "schema";
-        } else {
-          continue;
-        }
-      } else if ((path === "#/components" && key === "schemas") || (path === "#" && key === "$defs")) {
+      } else if (schemaMaps.has(key)) {
         next = "map";
-      } else if (key === "schema" || key === "itemSchema") {
+      } else if (schemaFields.has(key)) {
         next = "schema";
-      } else if (key === "example" || key === "examples" || key.startsWith("x-")) {
-        continue;
       } else {
-        next = "document";
+        continue;
       }
       stack.push({ value: child, path: `${path}/${escapePointer(key)}`, kind: next });
     }

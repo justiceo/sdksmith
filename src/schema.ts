@@ -31,13 +31,32 @@ export function convertSchema(schema: unknown, context: ConvertContext): string 
     const object = asRecord(schema);
     const extension = object ? context.names.enums?.get(object) : undefined;
     return describeExpression(
-      applyCel(applyUnevaluated(convertSchemaInner(schema, context), object, context), object, context),
+      applyCel(convertSchemaInner(schema, context), object, context, (predicate) =>
+        convertSchema(predicate, { ...predicateContext(context), path: `${context.path}/if`, inProperty: false }),
+      ),
       extension?.description ?? object?.description,
       context.options,
     );
   } finally {
     context.depth.current -= 1;
   }
+}
+
+// Intersecting raw keys with the parent's transformed values can make Zod throw.
+function checksDeclaredKeys(branches: unknown[], properties: Record<string, unknown> | undefined): boolean {
+  return (
+    !!properties &&
+    branches.length > 0 &&
+    branches.every((branch) => {
+      const member = asRecord(branch);
+      return (
+        member &&
+        Array.isArray(member.required) &&
+        member.required.every((key) => typeof key === "string" && Object.hasOwn(properties, key)) &&
+        Object.keys(member).every((key) => key === "required" || (key === "type" && member.type === "object"))
+      );
+    })
+  );
 }
 
 function convertSchemaInner(schema: unknown, context: ConvertContext): string {
@@ -80,21 +99,7 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
     if (!Array.isArray(branches)) {
       continue;
     }
-    // A branch that only checks keys declared by its parent must not return the original
-    // field values. Intersecting them with transformed values can make Zod throw.
-    const properties = asRecord(object.properties);
-    const checksOnly =
-      properties &&
-      branches.length > 0 &&
-      branches.every((branch) => {
-        const member = asRecord(branch);
-        return (
-          member &&
-          Array.isArray(member.required) &&
-          member.required.every((key) => typeof key === "string" && Object.hasOwn(properties, key)) &&
-          Object.keys(member).every((key) => key === "required" || (key === "type" && member.type === "object"))
-        );
-      });
+    const checksOnly = checksDeclaredKeys(branches, asRecord(object.properties));
     const branchContext = checksOnly ? predicateContext(context) : context;
     const part =
       keyword === "allOf"
@@ -133,7 +138,18 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
       (!parts.length && !conditional))
   ) {
     const { types, nullable } = normalizeType(object, context);
-    const typed = types.map((type) => convertTypedSchema(object, type, context));
+    const requiredOnly =
+      object.type === undefined &&
+      Array.isArray(object.required) &&
+      object.properties === undefined &&
+      object.additionalProperties === undefined;
+    const typed = types.map((type) =>
+      convertTypedSchema(object, type, requiredOnly ? predicateContext(context) : context),
+    );
+    if (requiredOnly) {
+      // An untyped required constraint applies to objects only.
+      typed.push("z.null()", "z.boolean()", "z.number()", "z.string()", "z.array(z.unknown())");
+    }
     let expression = typed.length === 1 ? typed[0]! : `z.union([${typed.join(", ")}])`;
     if (nullable && (!composed || Array.isArray(object.type))) {
       expression += ".nullable()";
@@ -159,7 +175,9 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
     });
     expression = `z.unknown().refine((value) => !${forbidden}.safeParse(value).success, "Value matches a forbidden schema.").pipe(${expression})`;
   }
-  return applyDefault(applyConditional(expression, object, context), object, context);
+  expression = applyConditional(expression, object, context);
+  // The default must wrap the entire pipeline so Zod fills omitted object fields.
+  return applyDefault(applyUnevaluated(expression, object, context), object, context);
 }
 
 // unevaluatedProperties sees successful evaluations across allOf and refs. Check before object parsers strip keys.
@@ -1111,7 +1129,7 @@ function convertRef(ref: string, schema: Record<string, unknown>, context: Conve
         `${context.path}/${escapePointer(key)}`,
       );
     }
-    return applyNullable(refExpression(ref, context), schema);
+    return applyUnevaluated(applyNullable(refExpression(ref, context), schema), schema, context);
   }
 
   const structural = siblings.filter((key) => key !== "default" && !refCheckKeywords.has(key));
@@ -1119,11 +1137,12 @@ function convertRef(ref: string, schema: Record<string, unknown>, context: Conve
     structural.length > 0 ? convertRefWithSchema(ref, schema, structural, context) : refExpression(ref, context);
   expression = applyRefChecks(expression, schema, context);
   expression = applyNullable(expression, schema);
-  if (Object.hasOwn(schema, "default")) {
+  const checked = applyUnevaluated(expression, schema, context);
+  if (Object.hasOwn(schema, "default") || (checked !== expression && schemaHasDefault(schema, context))) {
     const target = refTargetSchema(ref, context);
-    expression = applyDefault(expression, { ...(target ?? {}), default: schema.default }, context);
+    return applyDefault(checked, { ...target, ...schema }, context);
   }
-  return expression;
+  return checked;
 }
 
 const objectKeywords = new Set(["properties", "required", "additionalProperties", "type"]);

@@ -1,4 +1,4 @@
-import { resolveMediaTypes, resolvePointer, listPathItems } from "./json.js";
+import { openApiNodes, resolveMediaTypes, resolvePointer, listPathItems } from "./json.js";
 import { operationEntries, type ResolvedOptions } from "./core.js";
 import { type ConversionDiagnostic, diagnostic } from "./diagnostics.js";
 import { asRecord, requirementSchemeNames, unescapePointer } from "./emit.js";
@@ -192,47 +192,58 @@ function discriminatorRefs(object: Record<string, unknown>): { $ref: string }[] 
 /** Produce the public document before resolving references so private definitions cannot be hoisted. */
 export function publicDocument(input: Record<string, unknown>): Record<string, unknown> {
   const document = structuredClone(input);
-  const internal = (value: unknown) => asRecord(value)?.["x-internal"] === true;
-  const components = asRecord(document.components);
-  const cleanParameters = (item: Record<string, unknown>) => {
-    if (Array.isArray(item.parameters)) {
-      item.parameters = item.parameters.filter((parameter) => {
-        const ref = asRecord(parameter)?.$ref;
-        return !internal(parameter) && !(typeof ref === "string" && internal(resolvePointer(document, ref)));
-      });
-    }
-  };
-  for (const collection of [document.paths, document.webhooks, components?.pathItems]) {
-    const paths = asRecord(collection);
-    if (!paths) {
-      continue;
-    }
-    for (const [path, value] of Object.entries(paths)) {
-      const item = asRecord(value);
-      if (!item) {
-        continue;
+  // Resolve against the original so deletion order cannot hide a private target.
+  function internal(value: unknown): boolean {
+    let item = asRecord(value);
+    const seen = new Set<string>();
+    while (item) {
+      if (item["x-internal"] === true) {
+        return true;
       }
-      if (internal(item) || (typeof item.$ref === "string" && internal(resolvePointer(document, item.$ref)))) {
-        delete paths[path];
-        continue;
+      const ref = item.$ref;
+      if (typeof ref !== "string" || seen.has(ref)) {
+        break;
       }
-      cleanParameters(item);
-      for (const { method, operation, segments } of operationEntries(item)) {
+      seen.add(ref);
+      item = asRecord(resolvePointer(input, ref));
+    }
+    return false;
+  }
+  function removeInternal(map: Record<string, unknown> | undefined) {
+    if (!map) {
+      return;
+    }
+    for (const [key, value] of Object.entries(map)) {
+      if (internal(value)) {
+        delete map[key];
+      }
+    }
+  }
+  for (const { kind, value } of openApiNodes(document)) {
+    if (kind === "paths" || kind === "callbacks") {
+      removeInternal(value);
+    }
+    if (kind === "pathItem" || kind === "operation") {
+      if (Array.isArray(value.parameters)) {
+        value.parameters = value.parameters.filter((parameter) => !internal(parameter));
+      }
+    }
+    if (kind === "pathItem") {
+      for (const { method, operation, segments } of operationEntries(value)) {
         if (internal(operation)) {
-          delete (segments.length === 1 ? item : asRecord(item.additionalOperations)!)[method];
-        } else if (operation) {
-          cleanParameters(operation);
+          delete (segments.length === 1 ? value : asRecord(value.additionalOperations)!)[method];
         }
       }
     }
   }
-  for (const raw of [components?.schemas, components?.parameters]) {
-    const map = asRecord(raw);
-    if (map) {
-      for (const [name, value] of Object.entries(map)) {
-        if (internal(value)) {
-          delete map[name];
-        }
+  const components = asRecord(document.components);
+  removeInternal(asRecord(components?.parameters));
+  // A public schema depending on a private schema must still report an unresolved reference.
+  const schemas = asRecord(components?.schemas);
+  if (schemas) {
+    for (const [name, schema] of Object.entries(schemas)) {
+      if (asRecord(schema)?.["x-internal"] === true) {
+        delete schemas[name];
       }
     }
   }
@@ -243,7 +254,7 @@ export function publicDocument(input: Record<string, unknown>): Record<string, u
         continue;
       }
       for (const [name, child] of Object.entries(map)) {
-        if (!internal(child)) {
+        if (asRecord(child)?.["x-internal"] !== true) {
           continue;
         }
         delete map[name];

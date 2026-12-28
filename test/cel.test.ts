@@ -182,3 +182,28 @@ it("converts tuple integers while preserving string functions and double arithme
   expect(LimitsSchema.parse([1, 1, "x"])).toEqual([1, 1, "x"]);
   expect(LimitsSchema.safeParse([1, 1, "y"]).success).toBe(false);
 });
+
+it("types pattern, conditional and dependent integer fields without converting inactive branches", async () => {
+  const typed = { properties: { n: integer } };
+  const condition = { required: ["enabled"] };
+  const cases = [
+    { patternProperties: { "^n$": integer } },
+    { if: condition, then: typed },
+    { if: { not: condition }, else: typed },
+    { dependentSchemas: { enabled: typed } },
+  ];
+  for (const shape of cases) {
+    const input = spec({
+      type: "object",
+      additionalProperties: true,
+      ...shape,
+      "x-validations": [{ rule: "has(self.enabled) ? self.n + 1 == 2 : self.n + 1.0 == 2.0" }],
+    });
+    const { LimitsSchema } = await generated(input);
+    expect(LimitsSchema.parse({ n: 1, enabled: true })).toEqual({ n: 1, enabled: true });
+    expect(LimitsSchema.safeParse({ n: 5, enabled: true }).success).toBe(false);
+    if (!("patternProperties" in shape)) {
+      expect(LimitsSchema.parse({ n: 1 })).toEqual({ n: 1 });
+    }
+  }
+});

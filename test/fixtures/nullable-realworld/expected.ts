@@ -122,7 +122,7 @@ export async function parseRoute<Op extends GeneratedRouteOperation>(request: Ro
     const raw = new URL(request.url ?? request.originalUrl ?? request.path ?? "/", "http://sdksmith.local").search.slice(1);
     if (!raw && request.query === undefined) query = undefined;
     else if (whole.contentType === "application/json") {
-      try { query = request.query ?? JSON.parse(decodeURIComponent(raw)); }
+      try { query = raw ? JSON.parse(decodeURIComponent(raw)) : request.query; }
       catch { return { success: false, error: { code: "validation", operation, location: "query", message: "Invalid JSON query string.", issues: [] } }; }
     }
   }

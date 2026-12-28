@@ -121,3 +121,54 @@ it("excludes internal items from the CLI bundle and ignores sample extensions in
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it("filters internal paths, nested callbacks and chained references in the public bundle", async () => {
+  const hidden = { "x-internal": true, operationId: "secretOp", responses };
+  const params = [{ $ref: "#/components/parameters/A" }];
+  const inner = {
+    "{$request.body#/url}": { post: hidden, parameters: params, put: { responses, parameters: params } },
+  };
+  const callback = { "{$request.body#/url}": { post: { responses, callbacks: { inner } } } };
+  const input = {
+    openapi: "3.2.0",
+    paths: {
+      "/public": {
+        post: {
+          operationId: "start",
+          responses,
+          callbacks: { callback, shared: { $ref: "#/components/callbacks/Notify" } },
+        },
+      },
+      "/private": { $ref: "#/components/pathItems/A" },
+    },
+    components: {
+      callbacks: { Notify: inner },
+      pathItems: { B: { "x-internal": true, get: hidden }, A: { $ref: "#/components/pathItems/B" } },
+      parameters: {
+        A: { $ref: "#/components/parameters/B" },
+        B: { "x-internal": true, name: "private", in: "header", schema: { type: "string" } },
+      },
+    },
+  };
+  const dir = await mkdtemp(join(tmpdir(), "sdksmith-public-"));
+  try {
+    const file = join(dir, "openapi.json");
+    const bundle = join(dir, "bundle.json");
+    await writeFile(file, JSON.stringify(input));
+    const proc = Bun.spawn(["bun", "src/cli.ts", "--input", file, "--bundle", bundle, "--exclude-internal"]);
+    expect(await proc.exited).toBe(0);
+    const result = JSON.parse(await readFile(bundle, "utf8"));
+    expect(result.paths["/private"]).toBeUndefined();
+    expect(result.components.pathItems).toEqual({});
+    expect(result.components.parameters).toEqual({});
+    const url = "{$request.body#/url}";
+    for (const entry of [
+      result.components.callbacks.Notify,
+      result.paths["/public"].post.callbacks.callback[url].post.callbacks.inner,
+    ]) {
+      expect(entry[url]).toEqual({ parameters: [], put: { responses, parameters: [] } });
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

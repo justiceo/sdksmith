@@ -259,3 +259,138 @@ it("chooses JSON decoding by SSE event name and ignores default errors when sele
  }`,
   );
 });
+
+it("rejects unframed responses without buffering them, including without validators", async () => {
+  const mixed = {
+    get: {
+      operationId: "mixed",
+      responses: {
+        200: {
+          description: "OK",
+          content: { "application/jsonl": { itemSchema: item }, "application/json": { schema: item } },
+        },
+      },
+    },
+  };
+  for (const clientValidation of ["none", "full"] as const) {
+    const { createClient } = await generated(
+      { ...doc, paths: { ...doc.paths, "/mixed": mixed } },
+      { clientValidation, includeClient: true, outputMode: "multiFile" },
+      "api/client.ts",
+    );
+    let cancelled = false;
+    const client = createClient({
+      baseUrl: "https://api.example",
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { headers: { "content-type": "text/plain" } },
+        ),
+    });
+    expect(await client.events()).toMatchObject({
+      success: false,
+      issues: [{ message: "Unexpected stream content type." }],
+    });
+    expect(cancelled).toBe(true);
+    const json = createClient({ baseUrl: "https://api.example", fetch: () => Response.json({ id: 4 }) });
+    expect(await json.mixed()).toMatchObject({ success: true, data: { id: 4 } });
+    expect((await json.lines()).success).toBe(false);
+  }
+});
+
+it("rejects non-string SSE data without a JSON content schema", async () => {
+  const { createServer } = await generated(
+    {
+      openapi: "3.2.0",
+      paths: { "/bad": operation("bad", "text/event-stream", { type: "object", properties: { data: item } }) },
+    },
+    { includeServer: true },
+  );
+  for (const validateResponses of [true, false]) {
+    const server = createServer({ validateResponses });
+    server.route.bad(async function* () {
+      yield { data: { id: 3 } };
+    });
+    const response = await server.fetch(new Request("http://localhost/bad"));
+    await expect(response.text()).rejects.toThrow("contentSchema");
+  }
+});
+
+it("decodes implicit message events and JSON data from allOf fragments", async () => {
+  const tagged = {
+    oneOf: [
+      {
+        type: "object",
+        properties: { event: { const: "note" }, data: { type: "string" } },
+        required: ["event", "data"],
+      },
+      { allOf: [event, { properties: { event: { const: "message" } } }] },
+    ],
+  };
+  const input = {
+    openapi: "3.2.0",
+    paths: {
+      "/feed": operation("feed", "text/event-stream", tagged),
+      "/single": operation("single", "text/event-stream", { allOf: [event] }),
+    },
+  };
+  const { createClient, createServer } = await generated(input, { includeClient: true, includeServer: true });
+  const server = createServer({ validateResponses: true });
+  for (const name of ["feed", "single"]) {
+    server.route[name](async function* () {
+      yield { data: { id: 9 } };
+    });
+  }
+  const baseUrl = "https://api.example";
+  const client = createClient({
+    baseUrl,
+    throwOnError: true,
+    fetch: (url: string, init: RequestInit) => server.fetch(new Request(url, init)),
+  });
+  expect(await collect(await client.feed())).toEqual([{ event: "message", data: { id: 9 } }]);
+  expect(await collect(await client.single())).toEqual([{ data: { id: 9 } }]);
+});
+
+it("selects the most specific configured buffered alternative without masking streams", async () => {
+  const content = {
+    "*/*": { schema: { type: "string" } },
+    "application/*": { schema: { type: "number" } },
+    "application/*+json": { schema: item },
+    "application/json": { schema: { type: "boolean" } },
+    "application/jsonl": { itemSchema: item },
+  };
+  const input = {
+    openapi: "3.2.0",
+    paths: { "/feed": { get: { operationId: "feed", responses: { 200: { description: "feed", content } } } } },
+  };
+  const options = { includeClient: true, mediaTypes: Object.keys(content) };
+  for (const clientValidation of ["full", "none"] as const) {
+    const { createClient } = await generated(
+      input,
+      { ...options, clientValidation, outputMode: "multiFile" },
+      "api/client.ts",
+    );
+    const request = (type: string, body: string) =>
+      createClient({ baseUrl: "https://api.example", fetch: () => chunks(type, body) }).feed();
+    expect(await request("application/problem+json", '{"id":3}')).toMatchObject({ success: true, data: { id: 3 } });
+    expect(await request("application/json", "true")).toMatchObject({ success: true, data: true });
+    expect(await request("text/plain", "ok")).toMatchObject({ success: true, data: "ok" });
+    expect((await request("application/problem+json", "true")).success).toBe(clientValidation === "none");
+    expect((await request("application/xml", "text")).success).toBe(clientValidation === "none");
+    expect(await collect((await request("application/jsonl", '{"id":2}\n')).data)).toEqual([{ id: 2 }]);
+  }
+  await compileGenerated(
+    input,
+    options,
+    `import {createClient} from "./api/client";
+ const result=await createClient({baseUrl:"http://localhost",throwOnError:true}).feed();
+ const allowed:typeof result=[true,5,"text",{id:4}][0]!;
+ // @ts-expect-error unknown property type
+ const invalid:typeof result={id:"wrong"};
+ `,
+  );
+});

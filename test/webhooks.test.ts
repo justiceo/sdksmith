@@ -81,29 +81,3 @@ it("types webhook payloads with and without the path router", async () => {
     );
   }
 }, 15000);
-
-it("rejects unevaluated keys across allOf and refs and warns for dynamic properties", async () => {
-  const spec = {
-    openapi: "3.1.0",
-    components: {
-      schemas: {
-        Base: { type: "object", properties: { a: { type: "integer" } } },
-        Closed: {
-          allOf: [{ $ref: "#/components/schemas/Base" }, { type: "object", properties: { b: { type: "boolean" } } }],
-          unevaluatedProperties: false,
-        },
-        Ref: { $ref: "#/components/schemas/Base", unevaluatedProperties: false },
-        Dynamic: { type: "object", patternProperties: { "^x": true }, unevaluatedProperties: false },
-      },
-    },
-  };
-  const { ClosedSchema, RefSchema } = await generated(spec);
-  expect(ClosedSchema.parse({ a: 1, b: false })).toEqual({ a: 1, b: false });
-  expect(ClosedSchema.safeParse({ a: 1, b: false, c: 0 }).success).toBe(false);
-  expect(RefSchema.safeParse({ a: 1, c: 2 }).success).toBe(false);
-  expect(
-    convertOpenApiToZod(spec)
-      .diagnostics.filter((d) => d.code === "unsupported.keyword")
-      .map((d) => d.path),
-  ).toEqual(["#/components/schemas/Dynamic/unevaluatedProperties"]);
-});

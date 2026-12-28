@@ -260,9 +260,13 @@ if (result.success) {
 }
 ```
 
-For SSE, set `properties.data.contentSchema` to describe the JSON payload. When a stream mixes text and JSON, give each `oneOf` or `anyOf` branch a distinct `event` name using `const` or `enum`. Only branches with a `contentSchema` use JSON decoding.
+For SSE, set `properties.data.contentSchema` to describe the JSON payload. When a stream mixes text and JSON, give each `oneOf` or `anyOf` branch a distinct `event` name using `const` or `enum`. Only branches with a `contentSchema` use JSON decoding. Mixed streams use `message` for an omitted or empty event name. Simple `allOf` fragments can declare the event fields. Without `contentSchema`, supply string data to avoid a framing error.
 
-The client checks each item as it arrives. Invalid JSON or a schema mismatch throws during iteration. `clientValidation: "none"` keeps framing and JSON decoding. Server-side checks follow `validateResponses`. For multiple streaming media types, set the response Content-Type with `reply` to select one. MCP skips operations whose only successful responses are streams.
+The client checks each item as it arrives. Invalid JSON or a schema mismatch throws during iteration. `clientValidation: "none"` keeps framing and JSON decoding. A stream-only response with an unexpected Content-Type fails before iteration, even with validation disabled.
+
+If an operation offers both streaming and buffered responses, the client checks for an exact media type first. For a buffered response such as `application/problem+json`, it then tries configured wildcards in order from `application/*+json` to `application/*` to `*/*`.
+
+Server-side checks follow `validateResponses`. For multiple streaming media types, set the response Content-Type with `reply` to select one. MCP skips operations whose only successful responses are streams.
 
 ### Server handlers
 
@@ -593,7 +597,7 @@ z.string().transform((value, ctx) => domainNameFormat(value, ctx, { "rejectSubdo
 | --- | --- | --- |
 | `x-mcp` | root, path item, operation | Chooses which operations become MCP tools and overrides their name, title, description and hints. See above. |
 | `x-enum-varnames`, `x-enum-descriptions` | enum schema | Parallel lists of names and descriptions. A named `State` enum exports `StateValues` as well as `StateSchema`. Descriptions appear in JSDoc and MCP. Mismatched lists produce warnings. |
-| `x-internal: true` | path item, operation, parameter, component schema, property | `includeInternal: false` or `--exclude-internal` removes these. A remaining reference to a removed schema is an error. |
+| `x-internal: true` | path item, operation, parameter, component schema, property | `includeInternal: false` or `--exclude-internal` removes these, including operations inside callbacks in the public bundle. A remaining reference to a removed schema is an error. |
 | `x-logo`, `x-tags` | info | `openApiMetadata.info.logo` and `.tags`. The logo URL also supplies the MCP server icon. |
 | `x-tags` | component schema | `schemaTags` maps schema names to documentation tags. `includeTags` also retains these schemas and their dependencies. |
 | `x-validations` | schema | CEL rules become Zod refinements. Requires the optional `@marcbachmann/cel-js` peer. |
@@ -626,7 +630,7 @@ x-validations:
     fieldPath: .max
 ```
 
-Rules run against the parsed value as `self`. Integer fields become BigInts for CEL arithmetic only. A false result, non-boolean result or evaluation error fails validation. A nonempty string from `messageExpression` overrides `message`. Invalid syntax is a generation error. Rules using `oldSelf` or Kubernetes-specific functions such as `isSorted` and `url` are skipped with a diagnostic. Diff treats new and changed request rules as tighter constraints.
+Rules run against the parsed value as `self`. Integer fields become BigInts for CEL arithmetic only. This includes matching pattern properties and fields in active conditional and dependent schemas. A false result, non-boolean result or evaluation error fails validation. A nonempty string from `messageExpression` overrides `message`. Invalid syntax is a generation error. Rules using `oldSelf` or Kubernetes-specific functions such as `isSorted` and `url` are skipped with a diagnostic. Diff treats new and changed request rules as tighter constraints.
 
 ## Support Matrix
 
@@ -652,7 +656,7 @@ OpenAPI document surfaces:
 | Local path item `$ref` and `components.pathItems` | exact | Conversion, filters, lint and diff follow chains. Fields at the use site take precedence. |
 | `webhooks` | helper-backed | The router exports `webhooks` and `await parseWebhook(name, request)`. Check the signature first and pass an unread request (or parsed body). Check `result.success` for typed parts or `result.error`. Path filters preserve webhooks and their dependencies. |
 | `query`, `additionalOperations` | exact | QUERY and extra HTTP methods work in filters, lint, diff, router, client, server and MCP. Extra methods preserve their spelling on the wire. Fetch runtimes may restrict some methods. |
-| `in: querystring` | helper-backed | Use `query` for the entire value. Supports form-encoded fields and percent-encoded JSON via `content`. Cannot be combined with individual query parameters. |
+| `in: querystring` | helper-backed | Use `query` for the entire value. Supports form-encoded fields and percent-encoded JSON via `content`. JSON queries use the raw URL when available, even if a framework also supplies parsed keys. Cannot be combined with individual query parameters. |
 | `components.mediaTypes` | exact | Local media references resolve before media selection. |
 | Path/query/header/cookie parameters | exact | Validators expect already-parsed values. |
 | Non-default parameter serialization | metadata-only/unsupported | Metadata may be preserved; raw wire parsing is not generated. |
@@ -684,7 +688,7 @@ JSON Schema and OpenAPI schema keywords:
 | `allOf`, `anyOf`, `oneOf` | exact/helper-backed | Validates sibling constraints as well as branches. Overlapping `oneOf` branches require exactly one match. |
 | Recursive schemas | exact | Uses cycle handling where needed. |
 | `propertyNames`, `patternProperties` | helper-backed | Uses generated refinements. |
-| `prefixItems` | exact | Tuple positions beyond `minItems` are optional and `items: false` forbids a rest element. |
+| `prefixItems` | exact | Tuple positions beyond `minItems` are optional. Declared defaults fill omitted positions. `items: false` forbids a rest element. |
 | `contains`, `minContains`, `maxContains` | helper-backed | Uses generated refinements. |
 | `if`, `then`, `else`, `not` | helper-backed | Tests the original input, including branches that specify only `required`. These checks do not refine the inferred TypeScript type. |
 | Boolean schemas (3.1+) | exact | `true` accepts any value and `false` rejects every value. |

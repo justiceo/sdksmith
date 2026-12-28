@@ -81,9 +81,12 @@ interface NumericNode {
   prefix?: number[];
   extra?: number;
   branches?: number[];
+  patterns?: [string, number][];
+  dependencies?: [string, number][];
+  conditional?: [predicate: number, yes: number, no: number];
 }
 
-function numericTypes(root: Record<string, unknown>, context: ConvertContext): NumericNode[] {
+function numericTypes(root: Record<string, unknown>, context: ConvertContext, predicates: unknown[]): NumericNode[] {
   const indices = new Map<object, number>();
   const queue: Record<string, unknown>[] = [];
   const nodes: NumericNode[] = [];
@@ -116,6 +119,18 @@ function numericTypes(root: Record<string, unknown>, context: ConvertContext): N
         Object.entries(asRecord(schema.properties) ?? {}).map(([key, child]) => [key, index(child)]),
       );
     }
+    const patterns = asRecord(schema.patternProperties);
+    if (patterns) {
+      node.patterns = Object.entries(patterns).map(([pattern, child]) => [pattern, index(child)]);
+    }
+    const dependencies = asRecord(schema.dependentSchemas);
+    if (dependencies) {
+      node.dependencies = Object.entries(dependencies).map(([key, child]) => [key, index(child)]);
+    }
+    if (schema.if !== undefined && (schema.then !== undefined || schema.else !== undefined)) {
+      node.conditional = [predicates.length, index(schema.then), index(schema.else)];
+      predicates.push(schema.if);
+    }
     if (Array.isArray(schema.prefixItems)) {
       node.prefix = schema.prefixItems.map(index);
     }
@@ -147,6 +162,7 @@ export function applyCel(
   expression: string,
   schema: Record<string, unknown> | undefined,
   context: ConvertContext,
+  predicateExpression: (schema: unknown) => string,
 ): string {
   const input = schema?.["x-validations"];
   if (!schema || input === undefined) {
@@ -231,5 +247,9 @@ export function applyCel(
     return expression;
   }
   context.helpers.add("cel");
-  return `${expression}.superRefine(__sdksmithCel(${JSON.stringify(rules)}, ${JSON.stringify(numericTypes(schema, context))}))`;
+  const predicates: unknown[] = [];
+  const types = numericTypes(schema, context, predicates);
+  // Reuse the same Zod condition as if/then/else. Only the selected branch determines integer fields.
+  const checks = types.length ? predicates.map((predicate) => `() => ${predicateExpression(predicate)}`) : [];
+  return `${expression}.superRefine(__sdksmithCel(${JSON.stringify(rules)}, ${JSON.stringify(types)}, [${checks.join(", ")}]))`;
 }

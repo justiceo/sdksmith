@@ -1,3 +1,4 @@
+import { operationEntries } from "./core.js";
 import { asRecord, escapePointer, unescapePointer } from "./emit.js";
 
 /** Structural equality of JSON values; the order of an object's keys does not count. */
@@ -104,6 +105,82 @@ export function listPathItems(
   return items;
 }
 
+type OpenApiKind = "paths" | "callbacks" | "pathItem" | "operation" | "contentOwner" | "media" | "encoding";
+interface OpenApiNode {
+  kind: OpenApiKind;
+  value: Record<string, unknown>;
+  path: string;
+}
+
+/** Walk structural OpenAPI fields only. Map entries may have arbitrary names, including x- headers. */
+export function* openApiNodes(document: Record<string, unknown>): Generator<OpenApiNode> {
+  const stack: OpenApiNode[] = [];
+  function push(kind: OpenApiKind, raw: unknown, path: string) {
+    const value = asRecord(raw);
+    if (value) {
+      stack.push({ kind, value, path });
+    }
+  }
+  function entries(kind: OpenApiKind, map: unknown, path: string) {
+    if (map && typeof map === "object") {
+      for (const [key, value] of Object.entries(map)) {
+        push(kind, value, pointerTo(path, key));
+      }
+    }
+  }
+  const components = asRecord(document.components);
+  push("paths", document.paths, "#/paths");
+  push("paths", document.webhooks, "#/webhooks");
+  push("paths", components?.pathItems, "#/components/pathItems");
+  push("callbacks", components?.callbacks, "#/components/callbacks");
+  entries("media", components?.mediaTypes, "#/components/mediaTypes");
+  for (const kind of ["headers", "parameters", "responses", "requestBodies"]) {
+    entries("contentOwner", components?.[kind], `#/components/${kind}`);
+  }
+  const visited = new WeakSet<object>();
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (visited.has(node.value)) {
+      continue;
+    }
+    visited.add(node.value);
+    yield node;
+    const { kind, value, path } = node;
+    switch (kind) {
+      case "paths":
+        entries("pathItem", value, path);
+        break;
+      case "callbacks":
+        entries("paths", value, path);
+        break;
+      case "pathItem":
+        entries("contentOwner", value.parameters, `${path}/parameters`);
+        for (const { operation, segments } of operationEntries(value)) {
+          push("operation", operation, pointerTo(path, ...segments));
+        }
+        break;
+      case "operation":
+        entries("contentOwner", value.parameters, `${path}/parameters`);
+        push("contentOwner", value.requestBody, `${path}/requestBody`);
+        entries("contentOwner", value.responses, `${path}/responses`);
+        push("callbacks", value.callbacks, `${path}/callbacks`);
+        break;
+      case "contentOwner":
+        entries("media", value.content, `${path}/content`);
+        entries("contentOwner", value.headers, `${path}/headers`);
+        break;
+      case "media":
+        entries("encoding", value.encoding, `${path}/encoding`);
+        break;
+      case "encoding":
+        entries("contentOwner", value.headers, `${path}/headers`);
+        break;
+      default:
+        kind satisfies never;
+    }
+  }
+}
+
 /** Expand Media Type Objects before choosing media, inspecting inputs or pruning components. */
 export function resolveMediaTypes(
   document: Record<string, unknown>,
@@ -113,42 +190,34 @@ export function resolveMediaTypes(
     return document;
   }
   const copy = structuredClone(document);
-  const stack: [unknown, string][] = [[copy, "#"]];
-  while (stack.length) {
-    const [value, path] = stack.pop()!;
-    if (!value || typeof value !== "object") {
+  for (const { kind, value, path } of openApiNodes(copy)) {
+    if (kind !== "contentOwner") {
       continue;
     }
-    for (const [key, child] of Object.entries(value)) {
-      if (key === "schema" || key === "itemSchema" || key === "examples" || key === "example" || key.startsWith("x-")) {
-        continue;
-      }
-      const content = asRecord(child);
-      if (key !== "content" || !content) {
-        if (child && typeof child === "object") {
-          stack.push([child, pointerTo(path, key)]);
-        }
-        continue;
-      }
-      for (const [name, media] of Object.entries(content)) {
-        let current = asRecord(media);
-        const seen = new Set<string>();
-        while (typeof current?.$ref === "string") {
-          const ref: string = current.$ref;
-          const target = asRecord(resolvePointer(copy, ref));
-          if (!target || seen.has(ref)) {
-            const pointer = pointerTo(path, key, name, "$ref");
-            const message = `Unresolved or cyclic media type reference ${ref} at ${pointer}.`;
-            if (!report) {
-              throw new Error(message);
-            }
-            report(pointer, ref, message);
-            break;
+    const content = asRecord(value.content);
+    if (!content) {
+      continue;
+    }
+    for (const [name, media] of Object.entries(content)) {
+      let current = asRecord(media);
+      const seen = new Set<string>();
+      while (typeof current?.$ref === "string") {
+        const ref: string = current.$ref;
+        const target = asRecord(resolvePointer(copy, ref));
+        if (!target || seen.has(ref)) {
+          const pointer = pointerTo(path, "content", name, "$ref");
+          const message = `Unresolved or cyclic media type reference ${ref} at ${pointer}.`;
+          if (!report) {
+            throw new Error(message);
           }
-          seen.add(ref);
-          current = target;
-          content[name] = target;
+          report(pointer, ref, message);
+          break;
         }
+        seen.add(ref);
+        current = target;
+      }
+      if (current && !current.$ref) {
+        content[name] = current;
       }
     }
   }

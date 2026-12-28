@@ -4,6 +4,7 @@ import { asRecord, unescapePointer } from "./emit.js";
 interface StreamFormat {
   format: "sse" | "lines" | "sequence";
   jsonData?: boolean | string[];
+  buffered?: string[];
 }
 export type StreamMap = Record<string, Record<string, StreamFormat>>;
 
@@ -39,11 +40,70 @@ function resolve(value: unknown, collection: Record<string, unknown>, kind: stri
   return current ?? value;
 }
 
+// Collect fields from simple allOf event fragments without expanding recursive schemas.
+function eventShape(raw: unknown, shared: SharedContext, seen = new Set<unknown>()) {
+  const event = asRecord(resolve(raw, shared.schemas, "schemas"));
+  if (!event || !Array.isArray(event.allOf) || seen.has(event.allOf)) {
+    return event;
+  }
+  const { allOf, ...base } = event;
+  seen.add(allOf);
+  for (const member of allOf) {
+    const part = eventShape(member, shared, seen);
+    if (
+      !part ||
+      (part.type !== undefined && part.type !== "object") ||
+      Object.keys(part).some((key) => !["type", "properties", "required", "title", "description"].includes(key))
+    ) {
+      return event;
+    }
+    const fields = combineFields(part, base);
+    for (const [key, field] of Object.entries(asRecord(part.properties) ?? {})) {
+      const existing = asRecord(base.properties)?.[key];
+      if (existing === undefined) {
+        continue;
+      }
+      if (key !== "data") {
+        fields.properties[key] = { allOf: [field, existing] };
+      } else if (asRecord(field)?.contentSchema !== undefined) {
+        fields.properties[key] = field;
+      }
+    }
+    Object.assign(base, fields);
+  }
+  return base;
+}
+
+// A shared event may declare the string type and a second fragment narrow it to a literal.
+function eventNames(raw: unknown, shared: SharedContext): string[] {
+  let names: string[] | undefined;
+  const stack = [raw];
+  const seen = new Set<unknown>();
+  while (stack.length) {
+    const tag = asRecord(resolve(stack.pop(), shared.schemas, "schemas"));
+    if (!tag) {
+      continue;
+    }
+    if (Array.isArray(tag.allOf) && !seen.has(tag.allOf)) {
+      seen.add(tag.allOf);
+      stack.push(...tag.allOf);
+    }
+    if (tag.const === undefined && !Array.isArray(tag.enum)) {
+      continue;
+    }
+    const values = (Array.isArray(tag.enum) ? tag.enum : [tag.const]).filter(
+      (value): value is string => typeof value === "string",
+    );
+    names = names ? names.filter((name) => values.includes(name)) : values;
+  }
+  return names ?? [];
+}
+
 // An SSE item can specialize a shared event schema with one branch per event name.
 // Decode data only for the branches that declare JSON, before validating the full event.
 function eventItems(item: unknown, shared: SharedContext): { info: StreamFormat; schema: unknown } {
   const plain = { info: { format: "sse" as const }, schema: item };
-  const event = asRecord(resolve(item, shared.schemas, "schemas"));
+  const event = eventShape(item, shared);
   if (!event) {
     return plain;
   }
@@ -53,7 +113,7 @@ function eventItems(item: unknown, shared: SharedContext): { info: StreamFormat;
   const jsonEvents: string[] = [];
   let count = 0;
   const branches = members.map((member) => {
-    const branch = asRecord(resolve(member, shared.schemas, "schemas"));
+    const branch = eventShape(member, shared);
     if (!branch) {
       return member;
     }
@@ -62,12 +122,7 @@ function eventItems(item: unknown, shared: SharedContext): { info: StreamFormat;
     if (data?.contentSchema !== undefined) {
       count++;
       properties.data = data.contentSchema;
-      const tag = asRecord(resolve(properties.event, shared.schemas, "schemas"));
-      for (const name of Array.isArray(tag?.enum) ? tag.enum : [tag?.const]) {
-        if (typeof name === "string") {
-          jsonEvents.push(name);
-        }
-      }
+      jsonEvents.push(...eventNames(properties.event, shared));
     }
     return { ...base, ...branch, type: "object", properties, required };
   });
@@ -111,7 +166,12 @@ export function operationStreams(operation: Record<string, unknown>, shared: Sha
     const content = asRecord(response?.content) ?? {};
     const items = streamItems(content, shared);
     if (items.size) {
-      streams[status] = Object.fromEntries([...items].map(([name, { info }]) => [name, info]));
+      const buffered = Object.keys(content).filter(
+        (name) => !items.has(name) && shared.options.mediaTypes.includes(name),
+      );
+      streams[status] = Object.fromEntries(
+        [...items].map(([name, { info }]) => [name, buffered.length ? { ...info, buffered } : info]),
+      );
     }
     if (status.startsWith("2") || (!hasSuccessStatus && status === "default")) {
       if (items.size) {

@@ -4,13 +4,33 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
+## 0.10.2
+
+### Fixed
+
+- Regenerate public bundles with `--exclude-internal`. Internal callback operations, parameters and chains of references to internal path items are now filtered out.
+- Resolve deep references in headers such as `x-rate`. Preserve component references under schema properties named `content`.
+- Let non-objects pass untyped `required` checks. Apply defaults to omitted object fields with `unevaluatedProperties: false`.
+- Preserve discriminated union branches in MCP tool schemas and prefer the raw URL for JSON query strings when a framework also provides parsed keys.
+- Use integer arithmetic in CEL for pattern properties and active conditional and dependent schemas.
+- Reject unexpected stream content types even without client validation. Handle implicit SSE message events and JSON data in simple `allOf` fragments. Reject non-string SSE data without `contentSchema` to prevent silent corruption.
+- When an operation offers both streaming and buffered responses, match the most specific configured media type and validate buffered data against its schema.
+
 ## 0.10.1
+
+This was the first release after 0.9.0. The 0.10.0 development version was never published.
 
 ### Breaking changes
 
 - Regenerate validators. Composition siblings, overlapping `oneOf` numbers, undeclared required keys, `not`, boolean schemas and conditional branches now reject previously accepted inputs.
 - Local anchors, `$defs` and deep schema pointers now resolve to named validators, including recursive targets.
 - Tuple prefix positions beyond `minItems` are optional. Bounded tuples with `items: false` compile and forbid extra elements.
+- `LintOperation.method` widened to `string` to support custom methods. Discriminator dispatch rejects missing and unrecognized tags unless a default mapping applies.
+
+### Fixed
+
+- Composition checks preserve transformed fields and allow sibling keys in strict-mode predicates.
+- Mixed SSE streams decode JSON by event name. MCP skips stream-only successes even with a documented default JSON error.
 
 ### Added
 

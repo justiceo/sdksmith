@@ -150,3 +150,62 @@ it("compiles the 3.2 client, handler inputs and discriminated unions", async () 
  if ("meow" in pet) { const sound:boolean=pet.meow; }`,
   );
 }, 15000);
+
+it("uses the raw JSON query string in preference to a framework's parsed keys", async () => {
+  const { getRoute } = await generated(doc);
+  const path = "/items?%7B%22limit%22%3A2%7D";
+  const parsed = await getRoute({ method: "PURGE", url: path, query: { '{"limit":2}': "" } });
+  expect(parsed).toMatchObject({ success: true, query: { limit: 2 } });
+  expect(await getRoute({ method: "PURGE", path: "/items", query: { limit: 3 } })).toMatchObject({
+    success: true,
+    query: { limit: 3 },
+  });
+  expect((await getRoute({ method: "PURGE", url: "/items?%ZZ", query: { limit: 2 } })).success).toBe(false);
+});
+
+it("keeps schema references under a property named content and leaves examples opaque", async () => {
+  const input = {
+    openapi: "3.2.0",
+    paths: {},
+    components: {
+      schemas: {
+        Item: { type: "string" },
+        Payload: {
+          type: "object",
+          properties: {
+            content: { type: "array", items: { $ref: "#/components/schemas/Item" } },
+          },
+          example: { content: { items: { $ref: "not a schema" } } },
+        },
+      },
+    },
+  };
+  const { PayloadSchema, ItemSchema } = await generated(input);
+  expect(PayloadSchema.shape.content.unwrap().element).toBe(ItemSchema);
+  expect(PayloadSchema.safeParse({ content: [2] }).success).toBe(false);
+});
+
+it("exposes discriminated branches in MCP tool descriptions and retains validation paths", async () => {
+  const input = {
+    ...variantDoc,
+    paths: {
+      "/pet": {
+        post: {
+          operationId: "addPet",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Pet" } } },
+          },
+          responses: { 200: { description: "ok" } },
+        },
+      },
+    },
+  };
+  const sdk = await generated(input, { includeMcp: true });
+  const [tool] = sdk.createMcpServer({ baseUrl: "https://api.example" }).listTools();
+  expect(tool.inputSchema.required).toContain("body");
+  expect(tool.inputSchema.properties.body.anyOf).toMatchObject([
+    { properties: { kind: { const: "dog" } } },
+    { properties: { kind: { const: "fish" } } },
+  ]);
+});

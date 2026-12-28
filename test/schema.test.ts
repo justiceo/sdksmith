@@ -1,3 +1,4 @@
+import { convertOpenApiToZod } from "../src/index.js";
 import { expect, it } from "bun:test";
 import { generated, compileGenerated } from "./generated.js";
 
@@ -59,44 +60,6 @@ it("checks required-only conditions, negation and boolean subschemas before stri
   expect(EmptySchema.safeParse([null]).success).toBe(false);
 });
 
-it("hoists recursive anchors and escaped deep pointers before filtering without editing the input", async () => {
-  const doc = {
-    ...spec({
-      Tree: {
-        $defs: {
-          node: {
-            $anchor: "branch",
-            type: "object",
-            required: ["id"],
-            properties: { id: { $ref: "#/components/schemas/Ids/properties/a~1b~0" }, child: { $ref: "#branch" } },
-          },
-        },
-        $ref: "#/components/schemas/Tree/$defs/node",
-        "x-tags": ["tree"],
-      },
-      Ids: { type: "object", properties: { "a/b~": { type: "integer" } } },
-    }),
-    paths: {
-      "/tree": {
-        get: {
-          operationId: "getTree",
-          responses: {
-            200: {
-              description: "Tree",
-              content: { "application/json": { schema: { $ref: "#/components/schemas/Tree" } } },
-            },
-          },
-        },
-      },
-    },
-  };
-  const before = structuredClone(doc);
-  const { TreeSchema } = await generated(doc, { operationIds: ["getTree"] });
-  expect(TreeSchema.parse({ id: 1, child: { id: 2 } })).toEqual({ id: 1, child: { id: 2 } });
-  expect(TreeSchema.safeParse({ id: 1, child: { id: "2" } }).success).toBe(false);
-  expect(doc).toEqual(before);
-});
-
 it("keeps transformed fields when combining object checks, including in strict mode", async () => {
   const properties = { name: { type: "string", "x-trim": true }, alias: { type: "string" } };
   const doc = spec({
@@ -140,4 +103,92 @@ it("compiles bounded tuples with optional prefix items and a forbidden rest", as
     expect(PairSchema.safeParse(input).success).toBe(false);
   }
   await compileGenerated(doc, {}, 'import type {Pair} from "./api/schema";const pair:Pair=["a"];');
+});
+
+it("rejects unevaluated keys across allOf and refs and warns for dynamic properties", async () => {
+  const spec = {
+    openapi: "3.1.0",
+    components: {
+      schemas: {
+        Base: { type: "object", properties: { a: { type: "integer" } } },
+        Closed: {
+          allOf: [{ $ref: "#/components/schemas/Base" }, { type: "object", properties: { b: { type: "boolean" } } }],
+          unevaluatedProperties: false,
+        },
+        Ref: { $ref: "#/components/schemas/Base", unevaluatedProperties: false },
+        Dynamic: { type: "object", patternProperties: { "^x": true }, unevaluatedProperties: false },
+      },
+    },
+  };
+  const { ClosedSchema, RefSchema } = await generated(spec);
+  expect(ClosedSchema.parse({ a: 1, b: false })).toEqual({ a: 1, b: false });
+  expect(ClosedSchema.safeParse({ a: 1, b: false, c: 0 }).success).toBe(false);
+  expect(RefSchema.safeParse({ a: 1, c: 2 }).success).toBe(false);
+  expect(
+    convertOpenApiToZod(spec)
+      .diagnostics.filter((d) => d.code === "unsupported.keyword")
+      .map((d) => d.path),
+  ).toEqual(["#/components/schemas/Dynamic/unevaluatedProperties"]);
+});
+it("applies untyped required only to objects, including in nullable and conditional branches", async () => {
+  const properties = { id: { type: "integer" }, x: { type: "string" } };
+  const { ChoiceSchema, OtherSchema, TypedSchema } = await generated(
+    spec({
+      Choice: { type: ["object", "null"], properties, anyOf: [{ required: ["x"] }, { required: ["id"] }] },
+      Other: { if: { type: "integer" }, then: { minimum: 3 }, else: { required: ["x"] } },
+      Typed: { type: "object", required: ["x"] },
+    }),
+    { strictObjects: true },
+  );
+  expect(ChoiceSchema.parse(null)).toBeNull();
+  expect(ChoiceSchema.parse({ id: 1, x: "a" })).toEqual({ id: 1, x: "a" });
+  expect(ChoiceSchema.safeParse({}).success).toBe(false);
+  for (const input of ["text", false, null, [1], { x: true }]) {
+    expect(OtherSchema.parse(input)).toEqual(input);
+  }
+  for (const input of [2, {}]) {
+    expect(OtherSchema.safeParse(input).success).toBe(false);
+  }
+  expect(TypedSchema.safeParse(null).success).toBe(false);
+});
+
+it("applies defaults outside unevaluated-property checks on inline and referenced fields", async () => {
+  const child = { type: "object", properties: { x: { type: "string" } }, default: {} };
+  const doc = spec({
+    Child: child,
+    Parent: {
+      type: "object",
+      properties: {
+        inline: { ...child, unevaluatedProperties: false },
+        ref: { $ref: "#/components/schemas/Child", unevaluatedProperties: false },
+      },
+    },
+  });
+  const { ParentSchema } = await generated(doc);
+  expect(ParentSchema.parse({})).toEqual({ inline: {}, ref: {} });
+  for (const key of ["inline", "ref"]) {
+    expect(ParentSchema.safeParse({ [key]: { other: 1 } }).success).toBe(false);
+  }
+  await compileGenerated(
+    doc,
+    {},
+    'import { ParentSchema } from "./api/schema"; const p = ParentSchema.parse({}); p.inline.x; p.ref.x;',
+  );
+});
+
+it("fills optional tuple slots with their declared defaults", async () => {
+  const { PairSchema } = await generated(
+    spec({
+      Pair: {
+        type: "array",
+        prefixItems: [
+          { type: "string", default: "x" },
+          { type: "integer", default: 1 },
+        ],
+        items: false,
+      },
+    }),
+  );
+  expect(PairSchema.parse([])).toEqual(["x", 1]);
+  expect(PairSchema.parse(["y"])).toEqual(["y", 1]);
 });
