@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
-## 0.10.0
+## 0.10.1
 
 ### Breaking changes
 
