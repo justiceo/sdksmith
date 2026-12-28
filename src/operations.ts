@@ -1,3 +1,4 @@
+import { operationStreams, type StreamMap } from "./streams.js";
 import { pointerTo } from "./json.js";
 import { type ConvertedParameter, convertParameter, convertRequestBody, convertResponse } from "./components.js";
 import type { HttpMethod, SharedContext } from "./core.js";
@@ -30,6 +31,8 @@ export interface OperationEntry {
   security: unknown[];
   /** Documented response status keys ("200", "4XX", "default"). */
   statuses: string[];
+  streams?: StreamMap;
+  streamOnly: boolean;
   /** Emitted query/path serialization metadata, when any parameter has explicit serialization. */
   serialization?: string;
   input: InputPlan;
@@ -109,6 +112,7 @@ export function convertOperations(
       );
       exportNames.push(exportName);
       entries.push({
+        ...operationStreams(operation, shared),
         exportName,
         operationId: baseName,
         method,

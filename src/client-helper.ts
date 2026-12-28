@@ -1,6 +1,7 @@
+import { clientStreamCode } from "./stream-helper.js";
 import { fixedMethodPattern } from "./core.js";
 // Runtime source for api/client.ts. Without validation nothing is parsed, so bodies get their schemas' input type.
-export function clientHelperCode(validation: "full" | "none" = "full"): string[] {
+export function clientHelperCode(validation: "full" | "none" = "full", streams = false): string[] {
   const bodyType = validation === "full" ? "z.output" : "z.input";
   return [
     "export type ClientHeaders = Record<string, string>;",
@@ -37,7 +38,13 @@ export function clientHelperCode(validation: "full" | "none" = "full"): string[]
     "export type ClientResultFailure<E = unknown> = { success: false; status: number; response: Response; data: unknown; error?: E; issues?: z.core.$ZodIssue[] };",
     "export type ClientResult<T, E = unknown> = ClientResultSuccess<T> | ClientResultFailure<E>;",
     "export type ClientOperationInput<Req> = { [K in keyof Req]?: Req[K] extends z.ZodType ? z.input<Req[K]> : never };",
-    "type ClientContentBody<R> = R extends { content: infer Content }",
+    ...(streams
+      ? [
+          `type ClientStreamBody<R> = R extends { streams: Record<string, { itemSchema: infer S extends z.ZodType }> } ? AsyncIterable<${bodyType}<S>> : never;`,
+          "type ClientContentBody<R> = ClientStreamBody<R> | ClientJsonBody<R>;",
+          "type ClientJsonBody<R> = R extends { content: infer Content }",
+        ]
+      : ["type ClientContentBody<R> = R extends { content: infer Content }"]),
     `  ? Content extends Record<string, unknown> ? (Content["application/json"] extends z.ZodType ? ${bodyType}<Content["application/json"]> : never) : never`,
     "  : never;",
     // Keeps only 2xx response keys, so a successful ClientResult's `data` isn't typed as a union including error bodies.
@@ -66,7 +73,7 @@ export function clientHelperCode(validation: "full" | "none" = "full"): string[]
     "  /** Response schemas; absent in a client generated without validation, which lists `statuses` instead. */",
     "  responses?: Record<string, unknown>;",
     "  statuses?: readonly string[];",
-    "};",
+    ...(streams ? ["  streams?: Record<string, Record<string,ClientStream>>;", "};", clientStreamCode] : ["};"]),
     "type ClientSerialization = { in: string; name: string; style?: string; explode?: boolean; contentType?: string };",
     "",
     "export class ClientError extends Error {",
@@ -221,6 +228,24 @@ export function clientHelperCode(validation: "full" | "none" = "full"): string[]
     "  const fetchImpl = config.fetch ?? fetch;",
     "  const response = await fetchImpl(context.url, { ...context.init, headers: headerRecord });",
     '  const contentType = response.headers.get("content-type") ?? "";',
+    ...(streams
+      ? [
+          "  const stream = clientStreamFor(operation, response.status, contentType);",
+          "  if (stream === false) {",
+          "    await response.body?.cancel();",
+          '    const result: ClientResultFailure = { success: false, status: response.status, response, data: undefined, issues: [{code:"custom",path:[],message:"Unexpected stream content type."}] };',
+          "    await config.onResponse?.({ ...context, response, result });",
+          "    return result as ClientResult<T, ClientErrorData<Op['responses']>>;",
+          "  }",
+          "  if (stream) {",
+          "    const data = clientStreamItems(response.body, stream);",
+          "    const status = response.status;",
+          "    const result: ClientResult<unknown> = response.ok ? {success:true, status, response, data} : {success:false, status, response, data, error:data};",
+          "    await config.onResponse?.({ ...context, response, result });",
+          '    return result as ClientResult<T, ClientErrorData<Op["responses"]>>;',
+          "  }",
+        ]
+      : []),
     "  let data: unknown;",
     "  try {",
     "    data = /[/+]json\\b/i.test(contentType) ? await response.json() : await response.text();",

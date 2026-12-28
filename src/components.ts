@@ -1,3 +1,4 @@
+import { streamItems } from "./streams.js";
 import type { ConvertContext, ResolvedOptions, ReusableResult, SharedContext } from "./core.js";
 import type { ConversionDiagnostic } from "./diagnostics.js";
 import { diagnostic } from "./diagnostics.js";
@@ -404,7 +405,8 @@ export function convertResponse(response: unknown, path: string, shared: SharedC
       shared,
     );
   }
-  const entries = contentEntries(object.content, path, "response", shared);
+  const streams = streamItems(object.content, shared);
+  const entries = contentEntries(object.content, path, "response", shared, new Set(streams.keys()));
   const responseProperties: Record<string, string> = {};
   if (shared.options.includeDefaultValues || typeof object.description === "string") {
     responseProperties.description = JSON.stringify(typeof object.description === "string" ? object.description : "");
@@ -414,6 +416,17 @@ export function convertResponse(response: unknown, path: string, shared: SharedC
   }
   if (shared.options.includeDefaultValues || entries.length > 0) {
     responseProperties.content = objectExpression(Object.fromEntries(entries), 0);
+  }
+  if (streams.size) {
+    const expressions: Record<string, string> = {};
+    for (const [name, { info, schema }] of streams) {
+      const item = convertSchema(schema, schemaContext(shared, `${path}/content/${escapePointer(name)}/itemSchema`));
+      expressions[name] = objectExpression(
+        { format: JSON.stringify(info.format), jsonData: String(info.jsonData ?? false), itemSchema: item },
+        0,
+      );
+    }
+    responseProperties.streams = objectExpression(expressions, 0);
   }
   return objectExpression(responseProperties, 0);
 }
@@ -625,6 +638,7 @@ function contentEntries(
   parentPath: string,
   kind: "requestBody" | "response",
   shared: SharedContext,
+  streams = new Set<string>(),
 ): [string, string][] {
   const object = asRecord(content);
   if (!object) {
@@ -632,7 +646,7 @@ function contentEntries(
   }
   const entries: [string, string][] = [];
   for (const mediaType of shared.options.mediaTypes) {
-    if (object[mediaType] === undefined) {
+    if (object[mediaType] === undefined || streams.has(mediaType)) {
       continue;
     }
     const media = asRecord(object[mediaType]);
@@ -667,7 +681,7 @@ function contentEntries(
       );
     }
   }
-  if (entries.length === 0 && Object.keys(object).length > 0) {
+  if (!streams.size && entries.length === 0 && Object.keys(object).length > 0) {
     shared.diagnostics.push(
       diagnostic(
         "unsupported.mediaType",

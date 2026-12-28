@@ -190,6 +190,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     ...routeHelperCode(resolved.includeRouteMap, hasWebhooks),
   ];
 
+  const hasStreams = operations.entries.some((entry) => entry.streams);
   const includeServer = resolved.includeServer && resolved.includeRouteMap;
   if (resolved.includeServer && !resolved.includeRouteMap) {
     diagnostics.push({
@@ -218,14 +219,14 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
 
     if (includeServer) {
       lines.push("");
-      lines.push(...serverHelperCode());
+      lines.push(...serverHelperCode(hasStreams));
       lines.push(...convertServerFunctions(operations, serverShared).lines);
     }
 
     if (includeClient) {
       const clientFunctions = convertClientFunctions(operations, { options: resolved, diagnostics });
       lines.push("");
-      lines.push(...clientHelperCode(resolved.clientValidation));
+      lines.push(...clientHelperCode(resolved.clientValidation, hasStreams));
       lines.push(...clientFunctions.lines);
     }
 
@@ -321,14 +322,14 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
       serverLines.push(`import { ${operations.exportNames.join(", ")} } from "./operations";`);
     }
     serverLines.push('import { findRoute, parseRoute, type RouteRequest } from "./router";');
-    serverLines.push(...serverHelperCode());
+    serverLines.push(...serverHelperCode(hasStreams));
     serverLines.push(...convertServerFunctions(operations, serverShared).lines);
     outputs.push({ path: "api/server.ts", contents: generatedFile(serverLines) });
   }
 
   if (includeClient) {
     const clientFunctions = convertClientFunctions(operations, { options: resolved, diagnostics });
-    const clientBodyLines = [...clientHelperCode(resolved.clientValidation), ...clientFunctions.lines];
+    const clientBodyLines = [...clientHelperCode(resolved.clientValidation, hasStreams), ...clientFunctions.lines];
     const typesOnly = resolved.clientValidation === "none" ? "type " : "";
     const clientLines = [`import ${typesOnly}* as z from "zod";`];
     if (operations.exportNames.length > 0) {

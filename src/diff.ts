@@ -332,6 +332,14 @@ function compareContent(
       breaking(state, `${direction}.mediaType.removed`, afterContent, message);
       continue;
     }
+    if (was.media.itemSchema !== undefined || now.media.itemSchema !== undefined) {
+      compareSchema(
+        state,
+        direction,
+        { node: was.media.itemSchema, path: pointerTo(before.path, "content", was.name, "itemSchema") },
+        { node: now.media.itemSchema, path: pointerTo(afterContent, now.name, "itemSchema") },
+      );
+    }
     compareSchema(
       state,
       direction,

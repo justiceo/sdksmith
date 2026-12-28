@@ -1,6 +1,7 @@
+import { serverStreamCode } from "./stream-helper.js";
 import { fixedMethodPattern } from "./core.js";
 // Runtime source for api/server.ts; expects the generated router's findRoute, parseRoute and RouteRequest in scope.
-export function serverHelperCode(): string[] {
+export function serverHelperCode(streams = false): string[] {
   return [
     "export type ServerOperationShape = {",
     "  operationId: string;",
@@ -38,7 +39,13 @@ export function serverHelperCode(): string[] {
     "};",
     'export type ServerRequest<Op extends ServerOperationShape> = ServerInput<Op["request"]> & ServerRequestInfo & { operation: Op };',
     "type ServerStatusCode<K> = K extends `${infer N extends number}` ? N : number;",
-    "type ServerResponseBody<R> = R extends { content: infer C }",
+    ...(streams
+      ? [
+          "type ServerStreamItem<R> = R extends { streams: Record<string, { itemSchema: infer S extends z.ZodType }> } ? AsyncIterable<z.input<S>> : never;",
+          'type ServerResponseBody<R> = R extends {streams: unknown} ? ServerStreamItem<R> | (R extends { content: { "application/json": infer S extends z.ZodType } } ? z.input<S> : never) : ServerJsonBody<R>;',
+          "type ServerJsonBody<R> = R extends { content: infer C }",
+        ]
+      : ["type ServerResponseBody<R> = R extends { content: infer C }"]),
     "  ? C extends Record<string, unknown>",
     "    ? keyof C extends never",
     "      ? undefined",
@@ -354,6 +361,20 @@ export function serverHelperCode(): string[] {
     "        reply = { ...reply, body: checked.body };",
     "      }",
     "    }",
+    ...(streams
+      ? [
+          "    const formats = serverMatchResponse(operation.responses, reply.status)?.streams as Record<string,ServerStream> | undefined;",
+          "    if (formats && serverIsStream(reply.body)) {",
+          "      const headers = serverStringHeaders(reply.headers);",
+          '      const requested = Object.entries(headers).find(([name]) => name.toLowerCase() === "content-type")?.[1];',
+          '      const type = Object.keys(formats).find(name => !requested || requested.split(";")[0]!.trim().toLowerCase() === name.split(";")[0]!.trim().toLowerCase());',
+          '      if (!type) return fail(hookContext, 500, { code:"response", message:"Undeclared streaming content type." });',
+          '      if (!requested) headers["content-type"] = type;',
+          '      const report = options.validateResponses === "report" ? (issues:z.core.$ZodIssue[]) => options.onResponseIssues?.(issues, hookContext) : undefined;',
+          "      return { status:reply.status, headers, body:serverStreamBody(reply.body, formats[type]!, !!options.validateResponses, report) };",
+          "    }",
+        ]
+      : []),
     "    return { status: reply.status, headers: serverStringHeaders(reply.headers), body: reply.body };",
     "  }",
     "",
@@ -505,7 +526,12 @@ export function serverHelperCode(): string[] {
     "  const issues: z.core.$ZodIssue[] = [];",
     "  let body = reply.body;",
     "  const content = response.content as Record<string, z.ZodType> | undefined;",
-    '  const schema = content?.["application/json"];',
+    ...(streams
+      ? [
+          '  const schema = response.streams && serverIsStream(body) ? undefined : content?.["application/json"];',
+          '  if (response.streams && !schema && !serverIsStream(body)) issues.push({code:"custom",path:["body"],message:"Expected an async iterable."});',
+        ]
+      : ['  const schema = content?.["application/json"];']),
     "  if (schema) {",
     "    const result = schema.safeParse(reply.body);",
     "    if (result.success) body = result.data;",
@@ -584,6 +610,7 @@ export function serverHelperCode(): string[] {
     "  }",
     "}",
     "",
+    ...(streams ? [serverStreamCode] : []),
     "export function serverToResponse(result: ServerResult): Response {",
     "  const headers = new Headers(result.headers);",
     "  const body = result.body;",

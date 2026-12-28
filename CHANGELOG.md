@@ -17,6 +17,7 @@ This project follows semantic versioning. Patch releases contain compatible bug 
 - Typed webhook schemas and `parseWebhook`, local path item references in generation, lint and diff, and validation of static `unevaluatedProperties: false` constraints.
 - OpenAPI 3.2 QUERY, custom operations, whole query strings, reusable media, tag hierarchies, server names, `$self` and OAuth device metadata.
 - Discriminator dispatch with `defaultMapping` and field errors from the selected branch.
+- Typed streaming responses for SSE, JSON Lines and JSON sequences. Clients validate incrementally and cancel on early return. MCP warns and skips stream-only operations.
 
 ## 0.9.0
 

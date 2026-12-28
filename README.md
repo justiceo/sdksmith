@@ -242,6 +242,28 @@ A `ClientError` carries `status`, `operationId`, `response`, `data`, `error` and
 
 Pass `clientValidation: "none"` (or `--client-validation none`) for browser bundles: the client then imports the operations module for its types only, keeps a schema-free copy of each operation (method, path, security, statuses), and validates nothing. Responses are typed by their schemas' input shape, since no transform runs, and a field the server adds later can't break a deployed page. On a 126-operation API, importing one function cost 1.7 KB gzipped this way, against 72 KB with validation, most of that Zod itself and a custom format's dependency.
 
+### Streaming responses
+
+For responses with `itemSchema`, the client returns an `AsyncIterable` in `result.data` (directly with `throwOnError: true`). The server handler can return an async generator. For example, with an operation named `events` whose event `data` contains a JSON object:
+
+```ts
+server.route.events(async function* () {
+  yield { event: "created", data: { id: 1 } };
+});
+
+const result = await client.events();
+if (result.success) {
+  for await (const event of result.data) {
+    console.log(event.data.id);
+    break; // Closes the response stream.
+  }
+}
+```
+
+The client checks each item as it arrives. Invalid JSON or a schema mismatch throws during iteration. `clientValidation: "none"` keeps framing and JSON decoding. Server-side checks follow `validateResponses`. For multiple streaming media types, set the response Content-Type with `reply` to select one. MCP skips operations whose only successful responses are streams.
+
+### Server handlers
+
 Pass `includeServer: true` (or `--include-server` on the CLI) to also emit `api/server.ts`, a typed server stub that dispatches requests through `getRoute` to the handlers you register. Every operation becomes a route you implement with one call; anything you haven't implemented answers `501 Not Implemented`:
 
 ```ts
@@ -612,6 +634,7 @@ OpenAPI document surfaces:
 | `components.mediaTypes` | exact | Local media references resolve before media selection. |
 | Path/query/header/cookie parameters | exact | Validators expect already-parsed values. |
 | Non-default parameter serialization | metadata-only/unsupported | Metadata may be preserved; raw wire parsing is not generated. |
+| Streaming responses (`itemSchema`) | helper-backed | SSE (`text/event-stream`), JSON Lines (`application/jsonl`, `application/x-ndjson`) and JSON sequences (`application/json-seq`). Use `properties.data.contentSchema` for JSON inside SSE. Streaming uploads are outside this support. |
 | Request bodies and responses | exact | Selected media types default to `application/json`. |
 | Reusable parameters, request bodies, responses, and headers | exact | Generates reusable validators where representable. |
 | Security schemes | exact/metadata-only | Credential shape validators are generated; the server enforces requirements through your verifiers (see above). |

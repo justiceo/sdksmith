@@ -25,6 +25,17 @@ export function convertMcpFunctions(
     if (!extension.enabled) {
       continue;
     }
+    if (entry.streamOnly) {
+      shared.diagnostics.push(
+        diagnostic(
+          "unsupported.mcpStream",
+          "MCP tools cannot return a stream. Skipping this operation.",
+          entry.operationPath,
+          shared.options,
+        ),
+      );
+      continue;
+    }
     const body = bodyPlan(entry, documentObject, shared.options.mediaTypes);
     if (body.kind === "skip" || body.kind === "omit") {
       const consequence =
