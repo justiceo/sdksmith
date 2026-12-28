@@ -19,7 +19,8 @@ import {
   pureExpression,
   usedIdentifiers,
 } from "./emit.js";
-import { filterDocument } from "./filter.js";
+import { enumDeclarations, sampleOutput, tagsOf, addClientSamples } from "./extensions.js";
+import { filterDocument, publicDocument } from "./filter.js";
 import { convertMcpFunctions, mcpWorkerLines } from "./mcp.js";
 import { mcpHelperCode } from "./mcp-helper.js";
 import { mcpOauthLines } from "./mcp-oauth.js";
@@ -75,9 +76,18 @@ const helperExportNames = [
 ];
 
 export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiToZodOptions = {}): ConversionResult {
+  return generate(document, options);
+}
+
+export function generate(
+  document: unknown,
+  options: ConvertOpenApiToZodOptions,
+  bundleSamples = false,
+): ConversionResult {
   const resolved = resolveOptions(options);
   const diagnostics: ConversionDiagnostic[] = [];
-  const rawDocument = asRecord(document);
+  const input = asRecord(document);
+  const rawDocument = input && !resolved.includeInternal ? publicDocument(input) : input;
   const documentObject = rawDocument
     ? filterDocument(hoistReferences(rawDocument, diagnostics), resolved, diagnostics)
     : undefined;
@@ -116,6 +126,13 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
       `export const openApiMetadata = ${metadataExpression(documentObject, diagnostics, resolved)} as const;`,
     );
   }
+  const schemaTags = Object.fromEntries(
+    componentNames.map((name) => [name, tagsOf(schemas[name])] as const).filter(([, tags]) => tags.length),
+  );
+  if (Object.keys(schemaTags).length) {
+    schemaLines.push("", `export const schemaTags = ${JSON.stringify(schemaTags)} as const;`);
+  }
+  schemaLines.push(...enumDeclarations(documentObject ?? {}, names, resolved, diagnostics));
   const helperInsertIndex = schemaLines.length;
 
   for (const componentName of componentNames) {
@@ -188,6 +205,10 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
 
   const serverShared = { components: asRecord(documentObject?.components) ?? {}, schemas, options: resolved };
 
+  const sampleFiles = sampleOutput(operations, resolved);
+  if (bundleSamples && input) {
+    addClientSamples(operations, input, serverShared);
+  }
   if (resolved.outputMode === "singleFile") {
     const lines = ['import * as z from "zod";', ...schemaLines, ...operations.lines];
 
@@ -242,7 +263,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
       });
     }
 
-    return { outputs: singleFileOutputs, diagnostics };
+    return { outputs: [...singleFileOutputs, ...sampleFiles], diagnostics };
   }
 
   const schemaOutputLines = ['import * as z from "zod";'];
@@ -261,6 +282,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
 
   const schemaExportNames = [
     ...names.schemaNames.values(),
+    ...[...names.enums.values()].flatMap((item) => (item.name ? [item.name] : [])),
     ...reusable.parameterNames.values(),
     ...reusable.requestBodyNames.values(),
     ...reusable.responseNames.values(),
@@ -347,5 +369,5 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     });
   }
 
-  return { outputs, diagnostics };
+  return { outputs: [...outputs, ...sampleFiles], diagnostics };
 }

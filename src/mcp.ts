@@ -56,7 +56,9 @@ export function convertMcpFunctions(
   const serverNames = [mcpDefaultServer, ...[...servers].sort()];
 
   const info = asRecord(documentObject?.info);
+  const logo = asRecord(info?.["x-logo"])?.url;
   const serverInfo = {
+    ...(typeof logo === "string" ? { icons: jsonLiteral([{ src: logo }])! } : {}),
     name: jsonLiteral(typeof info?.title === "string" && info.title ? info.title : "api")!,
     version: jsonLiteral(typeof info?.version === "string" && info.version ? info.version : "0.0.0")!,
   };

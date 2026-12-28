@@ -1,3 +1,4 @@
+import { resolvePointer } from "./json.js";
 import { getSchemas, isSupportedOpenApiVersion } from "./core.js";
 import type { ConversionDiagnostic } from "./diagnostics.js";
 import { asRecord, escapePointer, sanitizeIdentifier, unescapePointer } from "./emit.js";
@@ -30,7 +31,7 @@ const schemaFields = new Set([
 ]);
 
 /** Visit schema positions only. Literal objects in examples, defaults and extensions can contain $ref too. */
-function visitSchemas(document: ObjectMap, visit: (schema: ObjectMap, path: string) => void): void {
+export function visitSchemas(document: ObjectMap, visit: (schema: ObjectMap, path: string) => void): void {
   interface Node {
     value: unknown;
     path: string;
@@ -72,21 +73,6 @@ function visitSchemas(document: ObjectMap, visit: (schema: ObjectMap, path: stri
       stack.push({ value: child, path: `${path}/${escapePointer(key)}`, kind: next });
     }
   }
-}
-
-function pointerTarget(document: ObjectMap, pointer: string): unknown {
-  if (!pointer.startsWith("#/")) {
-    return undefined;
-  }
-  let value: unknown = document;
-  for (const part of pointer.slice(2).split("/")) {
-    const key = unescapePointer(part);
-    if (!value || typeof value !== "object" || !Object.hasOwn(value, key)) {
-      return undefined;
-    }
-    value = (value as ObjectMap)[key];
-  }
-  return value;
 }
 
 // Give each target a single component identity before pruning and computing the cycle graph.
@@ -131,7 +117,7 @@ export function hoistReferences(document: ObjectMap, diagnostics: ConversionDiag
       rewrites.set(ref, pointer);
       continue;
     }
-    const target = pointerTarget(copy, pointer);
+    const target = pointer === "#" ? undefined : resolvePointer(copy, pointer);
     if (!asRecord(target) && typeof target !== "boolean") {
       continue;
     }

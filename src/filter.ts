@@ -1,6 +1,9 @@
+import { resolvePointer } from "./json.js";
 import { httpMethods, type ResolvedOptions } from "./core.js";
 import { type ConversionDiagnostic, diagnostic } from "./diagnostics.js";
 import { asRecord, requirementSchemeNames, unescapePointer } from "./emit.js";
+import { tagsOf } from "./extensions.js";
+import { visitSchemas } from "./references.js";
 import { operationMcpEnabled } from "./mcp.js";
 
 const prunedKinds = ["schemas", "parameters", "requestBodies", "responses", "headers"] as const;
@@ -54,7 +57,7 @@ export function filterDocument(
       );
     }
   }
-  return { ...document, paths: keptPaths, components: prunedComponents(document, keptPaths, security) };
+  return { ...document, paths: keptPaths, components: prunedComponents(document, keptPaths, security, options) };
 }
 
 function hasOperationFilter(options: ResolvedOptions): boolean {
@@ -92,6 +95,7 @@ function prunedComponents(
   document: Record<string, unknown>,
   keptPaths: Record<string, unknown>,
   security: unknown[],
+  options: ResolvedOptions,
 ): Record<string, unknown> | undefined {
   const components = asRecord(document.components);
   if (!components) {
@@ -99,6 +103,12 @@ function prunedComponents(
   }
   const reached = new Map<string, Set<string>>(prunedKinds.map((kind) => [kind, new Set<string>()]));
   const stack: unknown[] = [keptPaths];
+  for (const [name, schema] of Object.entries(asRecord(components.schemas) ?? {})) {
+    if (tagsOf(schema).some((tag) => options.includeTags.includes(tag))) {
+      reached.get("schemas")!.add(name);
+      stack.push(schema);
+    }
+  }
   while (stack.length > 0) {
     const value = stack.pop();
     if (Array.isArray(value)) {
@@ -142,4 +152,72 @@ function discriminatorRefs(object: Record<string, unknown>): { $ref: string }[] 
   return Object.values(mapping)
     .filter((target): target is string => typeof target === "string")
     .map((target) => ({ $ref: target.startsWith("#") ? target : `#/components/schemas/${target}` }));
+}
+
+/** Produce the public document before resolving references so private definitions cannot be hoisted. */
+export function publicDocument(input: Record<string, unknown>): Record<string, unknown> {
+  const document = structuredClone(input);
+  const internal = (value: unknown) => asRecord(value)?.["x-internal"] === true;
+  const components = asRecord(document.components);
+  const cleanParameters = (item: Record<string, unknown>) => {
+    if (Array.isArray(item.parameters)) {
+      item.parameters = item.parameters.filter((parameter) => {
+        const ref = asRecord(parameter)?.$ref;
+        return !internal(parameter) && !(typeof ref === "string" && internal(resolvePointer(document, ref)));
+      });
+    }
+  };
+  for (const collection of [document.paths, document.webhooks, components?.pathItems]) {
+    const paths = asRecord(collection);
+    if (!paths) {
+      continue;
+    }
+    for (const [path, value] of Object.entries(paths)) {
+      const item = asRecord(value);
+      if (!item) {
+        continue;
+      }
+      if (internal(item) || (typeof item.$ref === "string" && internal(resolvePointer(document, item.$ref)))) {
+        delete paths[path];
+        continue;
+      }
+      cleanParameters(item);
+      for (const method of httpMethods) {
+        const operation = asRecord(item[method]);
+        if (internal(operation)) {
+          delete item[method];
+        } else if (operation) {
+          cleanParameters(operation);
+        }
+      }
+    }
+  }
+  for (const raw of [components?.schemas, components?.parameters]) {
+    const map = asRecord(raw);
+    if (map) {
+      for (const [name, value] of Object.entries(map)) {
+        if (internal(value)) {
+          delete map[name];
+        }
+      }
+    }
+  }
+  visitSchemas(document, (schema) => {
+    for (const key of ["properties", "$defs"]) {
+      const map = asRecord(schema[key]);
+      if (!map) {
+        continue;
+      }
+      for (const [name, child] of Object.entries(map)) {
+        if (!internal(child)) {
+          continue;
+        }
+        delete map[name];
+        if (key === "properties" && Array.isArray(schema.required)) {
+          schema.required = schema.required.filter((field) => field !== name);
+        }
+      }
+    }
+  });
+  return document;
 }

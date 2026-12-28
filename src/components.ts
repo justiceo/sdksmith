@@ -40,6 +40,12 @@ export function metadataExpression(
         diagnostics.push(diagnostic("invalid.metadata", `${key} must be a string.`, `#/info/${key}`, options));
       }
     }
+    if (asRecord(info["x-logo"])) {
+      metadataInfo.logo = info["x-logo"];
+    }
+    if (Array.isArray(info["x-tags"])) {
+      metadataInfo.tags = info["x-tags"];
+    }
     metadata.info = metadataInfo;
   } else if (documentObject.info !== undefined) {
     diagnostics.push(diagnostic("invalid.metadata", "info must be an object.", "#/info", options));

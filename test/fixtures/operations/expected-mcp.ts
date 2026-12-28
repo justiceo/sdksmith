@@ -25,7 +25,7 @@ export type McpListedTool = {
   annotations: McpToolAnnotations;
 };
 /** MCP `Implementation`: who the server is, sent in every result's `_meta`. */
-export type McpImplementation = { name: string; version: string; title?: string; description?: string };
+export type McpImplementation = { name: string; version: string; title?: string; description?: string; icons?: { src: string }[] };
 export type McpServerConfig<Name extends string = string> = Omit<ClientConfig, "baseUrl"> & {
   /** Upstream API base URL; defaults to the document's first absolute server URL. */
   baseUrl?: string;

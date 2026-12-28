@@ -37,6 +37,8 @@ export interface ConvertOpenApiToZodOptions {
   includeDocumentMetadata?: boolean;
   strictObjects?: boolean;
   mediaTypes?: string[];
+  /** Include x-internal paths, operations, parameters and schemas. Defaults to true. */
+  includeInternal?: boolean;
   includeDeprecated?: boolean;
   includeDefaultValues?: boolean;
   onUnsupported?: "warn" | "error";
@@ -62,6 +64,7 @@ export type HelperName =
   | "dependentRequired"
   | "dependentSchemas";
 export interface NameMaps {
+  enums: Map<object, { name?: string; description: string }>;
   schemaNames: Map<string, string>;
   typeNames: Map<string, string>;
   operationNames: Map<string, string>;
@@ -132,6 +135,7 @@ export function resolveOptions(options: ConvertOpenApiToZodOptions): ResolvedOpt
     includeDocumentMetadata: options.includeDocumentMetadata ?? true,
     strictObjects: options.strictObjects ?? false,
     mediaTypes: options.mediaTypes ?? ["application/json"],
+    includeInternal: options.includeInternal ?? true,
     includeDeprecated: options.includeDeprecated ?? true,
     includeDefaultValues: options.includeDefaultValues ?? false,
     onUnsupported: options.onUnsupported ?? "warn",

@@ -5,7 +5,9 @@ import type { SdksmithConfig } from "./config.js";
 import { loadConfigFile } from "./config-file.js";
 import type { ConvertOpenApiToZodOptions } from "./core.js";
 import { type ApiChange, diffOpenApiDocuments } from "./diff.js";
-import { convertOpenApiToZod } from "./index.js";
+import { asRecord } from "./emit.js";
+import { publicDocument } from "./filter.js";
+import { generate as generateSdk } from "./index.js";
 import { lintOpenApiDocument } from "./lint.js";
 import { loadOpenApiDocument, loadOpenApiSource, parseOpenApiText } from "./loader.js";
 
@@ -19,6 +21,7 @@ interface CliFlags {
   input?: string;
   output?: string;
   bundle?: string;
+  codeSamples?: boolean;
   failOnWarning?: boolean;
   convert: ConvertOpenApiToZodOptions;
   base?: string;
@@ -45,6 +48,8 @@ Options:
   --config <path>             Config file to use instead of the working directory's sdksmith.config.*.
   --no-config                 Ignore the working directory's config file.
   --bundle <file>             Also write the whole document, joined, as one JSON file.
+  --code-samples              Add TypeScript client examples to --bundle.
+  --exclude-internal          Remove x-internal items from output and bundle.
   --output-file <name>        Generated file name for --single-file. Default: schemas.ts.
   --name-prefix <value>       Prefix for component schema exports.
   --name-suffix <value>       Suffix for component schema exports. Default: Schema.
@@ -136,6 +141,12 @@ function parseArgs(argv: string[]): ParsedCli {
       case "--output":
         flags.output = requireValue(arg, value);
         index += 1;
+        break;
+      case "--code-samples":
+        flags.codeSamples = true;
+        break;
+      case "--exclude-internal":
+        convert.includeInternal = false;
         break;
       case "--bundle":
         flags.bundle = requireValue(arg, value);
@@ -285,6 +296,7 @@ interface Settings {
   input: string;
   output?: string;
   bundle?: string;
+  codeSamples?: boolean;
   failOnWarning: boolean;
   convert: ConvertOpenApiToZodOptions;
   config: SdksmithConfig;
@@ -315,6 +327,7 @@ async function resolveSettings(flags: CliFlags): Promise<Settings> {
   return {
     input: resolvedInput,
     output: flags.output ?? configPath(directory, output),
+    codeSamples: flags.codeSamples,
     bundle: flags.bundle ?? configPath(directory, bundle),
     failOnWarning: flags.failOnWarning ?? failOnWarning ?? false,
     convert,
@@ -331,26 +344,35 @@ async function generate(settings: Settings): Promise<void> {
   if (!settings.output && !settings.bundle) {
     throw new Error("--output is required");
   }
-  const document = await loadOpenApiDocument(settings.input, loadOptions(settings));
+  if (settings.codeSamples && !settings.bundle) {
+    throw new Error("--code-samples requires --bundle");
+  }
+  const input = await loadOpenApiDocument(settings.input, loadOptions(settings));
+  const object = asRecord(input);
+  const document = settings.convert.includeInternal === false && object ? publicDocument(object) : input;
+  const result =
+    settings.output || settings.codeSamples || settings.convert.includeInternal === false
+      ? generateSdk(document, { ...settings.convert, includeInternal: true }, settings.codeSamples)
+      : undefined;
   if (settings.bundle) {
     await mkdir(dirname(settings.bundle), { recursive: true });
     await writeFile(settings.bundle, `${JSON.stringify(document, null, 2)}\n`, "utf8");
   }
-  if (!settings.output) {
+  if (!result) {
     return;
   }
-  const { output } = settings;
-  const result = convertOpenApiToZod(document, settings.convert);
+  if (settings.output) {
+    const { output } = settings;
 
-  await mkdir(output, { recursive: true });
-  await Promise.all(
-    result.outputs.map(async (file) => {
-      const filePath = join(output, file.path);
-      await mkdir(dirname(filePath), { recursive: true });
-      await writeFile(filePath, file.contents, "utf8");
-    }),
-  );
-
+    await mkdir(output, { recursive: true });
+    await Promise.all(
+      result.outputs.map(async (file) => {
+        const filePath = join(output, file.path);
+        await mkdir(dirname(filePath), { recursive: true });
+        await writeFile(filePath, file.contents, "utf8");
+      }),
+    );
+  }
   for (const item of result.diagnostics) {
     process.stderr.write(`${item.level} ${item.code} ${item.path ?? "-"} ${item.message}\n`);
   }

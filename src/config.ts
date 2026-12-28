@@ -71,6 +71,7 @@ const configKeys: Record<keyof SdksmithConfig, true> = {
   includeDocumentMetadata: true,
   strictObjects: true,
   mediaTypes: true,
+  includeInternal: true,
   includeDeprecated: true,
   includeDefaultValues: true,
   onUnsupported: true,

@@ -300,7 +300,7 @@ export function buildNames(
     typeNames.set(componentName, uniqueName(typeBase, usedTypeNames, componentName, diagnostics));
   }
 
-  return { schemaNames, typeNames, operationNames, order };
+  return { enums: new Map(), schemaNames, typeNames, operationNames, order };
 }
 
 // Operation export name minus the configured operation suffix (getUserOperation -> getUser).

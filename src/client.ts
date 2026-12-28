@@ -14,17 +14,8 @@ export function convertClientFunctions(
   operations: OperationsResult,
   shared: { options: ResolvedOptions; diagnostics: ConversionDiagnostic[] },
 ): ClientFunctionsResult {
-  const suffix = shared.options.operationNameSuffix;
   const validate = shared.options.clientValidation !== "none";
-  const usedNames = new Map<string, number>(runtimeExportNames.map((name) => [name, 1]));
-  const entries = operations.entries.map((entry) => {
-    const { exportName } = entry;
-    const stripped = operationBaseName(exportName, suffix);
-    const base = stripped !== exportName ? stripped : `${stripped}Client`;
-    const fnName = uniqueName(base, usedNames, `client/${exportName}`, shared.diagnostics);
-    return { fnName, exportName, entry };
-  });
-
+  const entries = clientEntries(operations, shared.options, shared.diagnostics);
   const lines: string[] = [];
   for (const { fnName, exportName, entry } of entries) {
     // Without validation, requests run from a schema-free copy; the types still come from the operation.
@@ -71,4 +62,20 @@ function clientMetadataExpression(entry: OperationEntry): string {
   properties.request = entry.serialization ? `{ serialization: ${entry.serialization} }` : "{}";
   properties.statuses = literalObjectExpression(entry.statuses, 0);
   return objectExpression(properties, 0);
+}
+
+export function clientEntries(
+  operations: OperationsResult,
+  options: ResolvedOptions,
+  diagnostics: ConversionDiagnostic[],
+) {
+  const suffix = options.operationNameSuffix;
+  const usedNames = new Map<string, number>(runtimeExportNames.map((name) => [name, 1]));
+  return operations.entries.map((entry) => {
+    const { exportName } = entry;
+    const stripped = operationBaseName(exportName, suffix);
+    const base = stripped !== exportName ? stripped : `${stripped}Client`;
+    const fnName = uniqueName(base, usedNames, `client/${exportName}`, diagnostics);
+    return { fnName, exportName, entry };
+  });
 }

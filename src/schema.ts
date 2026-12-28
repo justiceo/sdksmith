@@ -27,7 +27,13 @@ export function convertSchema(schema: unknown, context: ConvertContext): string 
   }
   context.depth.current += 1;
   try {
-    return describeExpression(convertSchemaInner(schema, context), asRecord(schema)?.description, context.options);
+    const object = asRecord(schema);
+    const extension = object ? context.names.enums?.get(object) : undefined;
+    return describeExpression(
+      convertSchemaInner(schema, context),
+      extension?.description ?? object?.description,
+      context.options,
+    );
   } finally {
     context.depth.current -= 1;
   }
@@ -88,7 +94,8 @@ function convertSchemaInner(schema: unknown, context: ConvertContext): string {
   if (Object.hasOwn(object, "const")) {
     parts.push(literalExpression(object.const, context, "unsafe.literal") ?? "z.unknown()");
   } else if (Array.isArray(object.enum)) {
-    parts.push(convertEnum(object.enum, context));
+    const name = context.names.enums?.get(object)?.name;
+    parts.push(name ? `z.enum(${name})` : convertEnum(object.enum, context));
   }
 
   const conditional = object.not !== undefined || object.if !== undefined;
