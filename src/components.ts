@@ -422,7 +422,7 @@ export function convertResponse(response: unknown, path: string, shared: SharedC
     for (const [name, { info, schema }] of streams) {
       const item = convertSchema(schema, schemaContext(shared, `${path}/content/${escapePointer(name)}/itemSchema`));
       expressions[name] = objectExpression(
-        { format: JSON.stringify(info.format), jsonData: String(info.jsonData ?? false), itemSchema: item },
+        { format: JSON.stringify(info.format), jsonData: JSON.stringify(info.jsonData ?? false), itemSchema: item },
         0,
       );
     }

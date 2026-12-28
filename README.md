@@ -260,6 +260,8 @@ if (result.success) {
 }
 ```
 
+For SSE, set `properties.data.contentSchema` to describe the JSON payload. When a stream mixes text and JSON, give each `oneOf` or `anyOf` branch a distinct `event` name using `const` or `enum`. Only branches with a `contentSchema` use JSON decoding.
+
 The client checks each item as it arrives. Invalid JSON or a schema mismatch throws during iteration. `clientValidation: "none"` keeps framing and JSON decoding. Server-side checks follow `validateResponses`. For multiple streaming media types, set the response Content-Type with `reply` to select one. MCP skips operations whose only successful responses are streams.
 
 ### Server handlers

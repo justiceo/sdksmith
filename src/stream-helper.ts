@@ -1,6 +1,6 @@
 // Only emitted when an operation has a sequential response.
 export const clientStreamCode = String.raw`
-type ClientStream = { format: string; jsonData?: boolean; itemSchema?: z.ZodType };
+type ClientStream = { format: string; jsonData?: boolean | readonly string[]; itemSchema?: z.ZodType };
 function clientStreamFor(operation: ClientOperationShape, status: number, contentType: string): ClientStream | false | undefined {
   const key = clientStatusKeys(status).find(k => operation.responses?.[k] !== undefined || operation.statuses?.includes(k));
   if (!key) return undefined;
@@ -55,7 +55,8 @@ async function* clientStreamItems(body: ReadableStream<Uint8Array> | null, strea
       if (!line) {
         if (data.length) {
           const payload = data.join("\n");
-          event.data = stream.jsonData ? JSON.parse(payload) : payload;
+          const json = stream.jsonData === true || (stream.jsonData && stream.jsonData.includes(String(event.event)));
+          event.data = json ? JSON.parse(payload) : payload;
           yield parse(event);
         }
         event = {};
@@ -95,7 +96,7 @@ async function* clientStreamItems(body: ReadableStream<Uint8Array> | null, strea
 `;
 
 export const serverStreamCode = String.raw`
-type ServerStream = { format: string; jsonData?: boolean; itemSchema: z.ZodType };
+type ServerStream = { format: string; jsonData?: boolean | readonly string[]; itemSchema: z.ZodType };
 function serverIsStream(body: unknown): body is AsyncIterable<unknown> {
   return !!body && typeof (body as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function";
 }
@@ -110,7 +111,8 @@ function serverFrame(stream: ServerStream, value: unknown): string {
     lines.push(key + ": " + field);
   }
   if (event.data !== undefined) {
-    const data = stream.jsonData ? JSON.stringify(event.data) : String(event.data);
+    const json = stream.jsonData === true || (stream.jsonData && stream.jsonData.includes(String(event.event)));
+    const data = json ? JSON.stringify(event.data) : String(event.data);
     for (const line of data.split(/\r\n|\r|\n/)) lines.push("data: " + line);
   }
   return lines.join("\n") + "\n\n";

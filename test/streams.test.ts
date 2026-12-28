@@ -199,3 +199,63 @@ it("keeps the JSON alternative and resolves reusable streaming responses", async
     }
   }
 });
+
+it("chooses JSON decoding by SSE event name and ignores default errors when selecting MCP tools", async () => {
+  const feed = operation("feed", "text/event-stream", {
+    $ref: "#/components/schemas/Event",
+    required: ["event"],
+    oneOf: [
+      { properties: { event: { const: "note" } } },
+      { properties: { event: { const: "add" }, data: { contentMediaType: "application/json", contentSchema: item } } },
+    ],
+  });
+  const input = {
+    openapi: "3.2.0",
+    components: {
+      schemas: {
+        Event: {
+          type: "object",
+          required: ["data"],
+          properties: { event: { type: "string" }, data: { type: "string" } },
+        },
+      },
+    },
+    paths: {
+      "/feed": {
+        get: {
+          ...feed.get,
+          responses: {
+            ...feed.get.responses,
+            default: { description: "Failure", content: { "application/json": { schema: { type: "string" } } } },
+          },
+        },
+      },
+    },
+  };
+  const sdk = await generated(input, { includeServer: true, includeMcp: true });
+  expect(sdk.createMcpServer({ baseUrl: "https://api.example" }).listTools()).toHaveLength(0);
+  const server = sdk.createServer({ validateResponses: true });
+  const values = [
+    { event: "note", data: "{plain text}" },
+    { event: "add", data: { id: 3 } },
+  ];
+  server.route.feed(async function* () {
+    yield* values;
+  });
+  const client = sdk.createClient({
+    baseUrl: "https://api.example",
+    throwOnError: true,
+    fetch: (url: string, init: RequestInit) => server.fetch(new Request(url, init)),
+  });
+  expect(await collect(await client.feed())).toEqual(values);
+  await compileGenerated(
+    input,
+    { includeClient: true, includeServer: true },
+    `import {createClient} from "./api/client";
+ const client=createClient({baseUrl:"https://api.example",throwOnError:true});
+ for await (const entry of await client.feed()) {
+   if (entry.event === "add") { const id: number = entry.data.id; }
+   else { const note: string = entry.data; }
+ }`,
+  );
+});

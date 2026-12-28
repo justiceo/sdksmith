@@ -3,9 +3,21 @@ import { asRecord, unescapePointer } from "./emit.js";
 
 interface StreamFormat {
   format: "sse" | "lines" | "sequence";
-  jsonData?: boolean;
+  jsonData?: boolean | string[];
 }
 export type StreamMap = Record<string, Record<string, StreamFormat>>;
+
+function combineFields(base: Record<string, unknown>, extra: Record<string, unknown>) {
+  return {
+    properties: { ...asRecord(base.properties), ...asRecord(extra.properties) },
+    required: [
+      ...new Set([
+        ...(Array.isArray(base.required) ? base.required : []),
+        ...(Array.isArray(extra.required) ? extra.required : []),
+      ]),
+    ],
+  };
+}
 
 function resolve(value: unknown, collection: Record<string, unknown>, kind: string): unknown {
   let current = asRecord(value);
@@ -20,8 +32,51 @@ function resolve(value: unknown, collection: Record<string, unknown>, kind: stri
     }
     const { $ref, ...siblings } = current;
     current = { ...target, ...siblings };
+    if (kind === "schemas" && (target.properties || siblings.properties || target.required || siblings.required)) {
+      Object.assign(current, combineFields(target, siblings));
+    }
   }
   return current ?? value;
+}
+
+// An SSE item can specialize a shared event schema with one branch per event name.
+// Decode data only for the branches that declare JSON, before validating the full event.
+function eventItems(item: unknown, shared: SharedContext): { info: StreamFormat; schema: unknown } {
+  const plain = { info: { format: "sse" as const }, schema: item };
+  const event = asRecord(resolve(item, shared.schemas, "schemas"));
+  if (!event) {
+    return plain;
+  }
+  const keyword = Array.isArray(event.oneOf) ? "oneOf" : "anyOf";
+  const { [keyword]: variants, ...base } = event;
+  const members = Array.isArray(variants) ? variants : [{}];
+  const jsonEvents: string[] = [];
+  let count = 0;
+  const branches = members.map((member) => {
+    const branch = asRecord(resolve(member, shared.schemas, "schemas"));
+    if (!branch) {
+      return member;
+    }
+    const { properties, required } = combineFields(base, branch);
+    const data = asRecord(resolve(properties.data, shared.schemas, "schemas"));
+    if (data?.contentSchema !== undefined) {
+      count++;
+      properties.data = data.contentSchema;
+      const tag = asRecord(resolve(properties.event, shared.schemas, "schemas"));
+      for (const name of Array.isArray(tag?.enum) ? tag.enum : [tag?.const]) {
+        if (typeof name === "string") {
+          jsonEvents.push(name);
+        }
+      }
+    }
+    return { ...base, ...branch, type: "object", properties, required };
+  });
+  if (!count) {
+    return plain;
+  }
+  const jsonData = count === members.length ? true : jsonEvents;
+  const schema = Array.isArray(variants) ? { [keyword]: branches } : branches[0];
+  return { info: { format: "sse", jsonData }, schema };
 }
 
 // Event fields are strings on the wire. A JSON data field has the inner schema on both SDK surfaces.
@@ -34,12 +89,7 @@ export function streamItems(content: unknown, shared: SharedContext) {
     }
     const type = name.split(";")[0]!.trim().toLowerCase();
     if (type === "text/event-stream") {
-      const event = asRecord(resolve(item, shared.schemas, "schemas"));
-      const properties = asRecord(event?.properties);
-      const data = asRecord(resolve(properties?.data, shared.schemas, "schemas"));
-      const jsonData = data?.contentSchema !== undefined;
-      const schema = jsonData ? { ...event, properties: { ...properties, data: data.contentSchema } } : item;
-      streams.set(name, { info: { format: "sse", jsonData }, schema });
+      streams.set(name, eventItems(item, shared));
     } else if (/^application\/(?:jsonl|jsonlines|(?:x-)?ndjson)$/.test(type)) {
       streams.set(name, { info: { format: "lines" }, schema: item });
     } else if (/^application\/(?:.+\+)?json-seq$/.test(type)) {
@@ -54,14 +104,16 @@ export function operationStreams(operation: Record<string, unknown>, shared: Sha
   const streams: StreamMap = {};
   let streamSuccess = false;
   let otherSuccess = false;
-  for (const [status, raw] of Object.entries(asRecord(operation.responses) ?? {})) {
+  const responses = Object.entries(asRecord(operation.responses) ?? {});
+  const hasSuccessStatus = responses.some(([status]) => status.startsWith("2"));
+  for (const [status, raw] of responses) {
     const response = asRecord(resolve(raw, asRecord(shared.components.responses) ?? {}, "responses"));
     const content = asRecord(response?.content) ?? {};
     const items = streamItems(content, shared);
     if (items.size) {
       streams[status] = Object.fromEntries([...items].map(([name, { info }]) => [name, info]));
     }
-    if (status.startsWith("2") || status === "default") {
+    if (status.startsWith("2") || (!hasSuccessStatus && status === "default")) {
       if (items.size) {
         streamSuccess = true;
       }
