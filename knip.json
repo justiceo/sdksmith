@@ -1,7 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@5/schema.json",
-  "entry": ["test/**/*.test.ts", "scripts/**/*.mjs"],
+  "entry": ["test/**/*.test.ts", "scripts/**/*.mjs", "src/recordings/preload.ts", "src/testing/throttle-preload.ts"],
   "project": ["src/**/*.ts", "scripts/**/*.mjs", "test/**/*.ts"],
   "ignore": ["test/fixtures/**"],
-  "ignoreDependencies": ["zod"]
+  "ignoreBinaries": ["netstat"]
 }

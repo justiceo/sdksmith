@@ -25,24 +25,7 @@ export function filterDocument(
     paths: Object.fromEntries(listPathItems(document, "paths", report)),
     webhooks: Object.fromEntries(listPathItems(document, "webhooks", report)),
   };
-  if (options.includeTags.length && Array.isArray(document.tags)) {
-    const included = new Set(options.includeTags);
-    const children = new Map<string, string[]>();
-    for (const tag of document.tags) {
-      const item = asRecord(tag);
-      if (typeof item?.parent === "string" && typeof item.name === "string") {
-        const list = children.get(item.parent) ?? [];
-        list.push(item.name);
-        children.set(item.parent, list);
-      }
-    }
-    for (const name of included) {
-      for (const child of children.get(name) ?? []) {
-        included.add(child);
-      }
-    }
-    options = { ...options, includeTags: [...included] };
-  }
+  options = withChildTags(document, options);
   if (!hasOperationFilter(options)) {
     return document;
   }
@@ -87,7 +70,30 @@ export function filterDocument(
   return { ...document, paths: keptPaths, components: prunedComponents(document, keptPaths, security, options) };
 }
 
-function hasOperationFilter(options: ResolvedOptions): boolean {
+/** Including a tag includes the tags below it. */
+export function withChildTags(document: Record<string, unknown>, options: ResolvedOptions): ResolvedOptions {
+  if (options.includeTags.length === 0 || !Array.isArray(document.tags)) {
+    return options;
+  }
+  const included = new Set(options.includeTags);
+  const children = new Map<string, string[]>();
+  for (const tag of document.tags) {
+    const item = asRecord(tag);
+    if (typeof item?.parent === "string" && typeof item.name === "string") {
+      const list = children.get(item.parent) ?? [];
+      list.push(item.name);
+      children.set(item.parent, list);
+    }
+  }
+  for (const name of included) {
+    for (const child of children.get(name) ?? []) {
+      included.add(child);
+    }
+  }
+  return { ...options, includeTags: [...included] };
+}
+
+export function hasOperationFilter(options: ResolvedOptions): boolean {
   return (
     options.includeTags.length > 0 ||
     options.excludeTags.length > 0 ||
@@ -96,7 +102,7 @@ function hasOperationFilter(options: ResolvedOptions): boolean {
   );
 }
 
-function keepOperation(
+export function keepOperation(
   document: Record<string, unknown>,
   pathItem: Record<string, unknown>,
   operation: Record<string, unknown>,

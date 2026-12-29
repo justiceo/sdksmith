@@ -7,7 +7,8 @@ export interface OperationExamples {
   responses: Record<string, { body?: unknown; headers?: Record<string, unknown> }>;
 }
 
-type ExampleContext = Pick<SharedContext, "components" | "schemas" | "options">;
+type SchemaContext = Pick<SharedContext, "schemas">;
+type ExampleContext = SchemaContext & Pick<SharedContext, "components" | "options">;
 
 // Deep enough for realistic payloads, shallow enough that wide recursive graphs stay small.
 const MAX_EXAMPLE_DEPTH = 12;
@@ -154,11 +155,12 @@ function resolveComponent(
   return current;
 }
 
-function schemaExample(schema: unknown, context: ExampleContext): unknown {
+/** A value made up from a schema, preferring the examples and defaults inside it. */
+export function schemaExample(schema: unknown, context: SchemaContext): unknown {
   return synthesize(schema, context, new Set(), 0);
 }
 
-function synthesize(schema: unknown, context: ExampleContext, refs: Set<string>, depth: number): unknown {
+function synthesize(schema: unknown, context: SchemaContext, refs: Set<string>, depth: number): unknown {
   if (schema === true) {
     return null;
   }
@@ -214,7 +216,7 @@ function synthesize(schema: unknown, context: ExampleContext, refs: Set<string>,
 
 function synthesizeType(
   object: Record<string, unknown>,
-  context: ExampleContext,
+  context: SchemaContext,
   refs: Set<string>,
   depth: number,
 ): unknown {
@@ -249,7 +251,7 @@ function synthesizeType(
 
 function objectExample(
   object: Record<string, unknown>,
-  context: ExampleContext,
+  context: SchemaContext,
   refs: Set<string>,
   depth: number,
 ): Record<string, unknown> {

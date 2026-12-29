@@ -89,8 +89,18 @@ ownership and testability, not a change in generation strategy.
   - Loads OpenAPI YAML/JSON documents from disk.
   - Used by the CLI and tests, not by the core converter API.
 
+- `testing/`
+  - `sdksmith test`, and the `sdksmith/testing` entry point (`index.ts`).
+  - `operations.ts` reads a document as the generator does, `openapi.ts` makes cases from it, and
+    `plan.ts` joins them with suites (`suites.ts`), then selects and orders them. Listing,
+    scaffolding, running and coverage all work from that one plan.
+  - `run.ts` runs a plan: `http.ts` sends, `assertions.ts` checks, `server.ts` manages the server.
+  - Cases are plain data. Links, credentials and hooks stay by name until a request is sent, so a
+    plan can be printed or written to a file.
+
 - `recordings/`
   - `sdksmith/recordings`: the cassette format, redaction and request interception.
+  - `preload.ts` and `testing/throttle-preload.ts` are loaded into the server under test, not imported.
 
 - `cli.ts`
   - Command-line interface.
@@ -108,6 +118,8 @@ Preferred import flow:
 - `operations.ts` may import `components.ts`.
 - `route-helper.ts` should remain standalone.
 - `core.ts` and `emit.ts` should not import feature modules.
+- `testing/` may import the shared document modules and `recordings/`. Nothing outside it imports it,
+  except for types and the dynamic import in `cli.ts`: generating code must not load the runner.
 
 Avoid circular imports. If a helper is needed by multiple features, put generic
 formatting/name/literal behavior in `emit.ts`, and shared types or simple
@@ -123,7 +135,8 @@ converter state in `core.ts`.
 - Changes to the generated MCP server runtime: `mcp-helper.ts`; tool metadata and the Workers entry: `mcp.ts`.
 - New formatting, naming, literal, or pointer helper: `emit.ts`.
 - New public option or result shape: `index.ts` plus shared support in `core.ts`.
-- New CLI flag: `cli.ts`, then wire through public options if needed.
+- New CLI flag: `cli.ts`, then wire through public options if needed. For `sdksmith test`: `testing/cli.ts`.
+- New test option: `TestConfig` in `testing/types.ts`, and its check in `testing/config.ts`.
 
 Generated fixture output should remain byte-for-byte stable unless the change is
 intentionally behavioral.

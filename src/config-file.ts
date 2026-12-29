@@ -1,5 +1,5 @@
 import { access, readFile } from "node:fs/promises";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { checkConfig, type SdksmithConfig } from "./config.js";
 
@@ -61,6 +61,11 @@ export async function loadConfigFile(
     throw new ConfigError((error as Error).message, { cause: error });
   }
   return { config, path, directory: dirname(path) };
+}
+
+/** A path in the config file is relative to that file; it is shown (in lint output, say) relative to where sdksmith runs. */
+export function configPath(directory: string, path: string | undefined): string | undefined {
+  return path === undefined ? undefined : relative(process.cwd(), resolve(directory, path)) || ".";
 }
 
 async function readJson(path: string): Promise<unknown> {

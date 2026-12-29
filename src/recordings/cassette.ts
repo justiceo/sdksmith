@@ -138,7 +138,7 @@ function headerValue(headers: [string, string][], name: string): string | undefi
   return headers.find(([candidate]) => candidate.toLowerCase() === name)?.[1];
 }
 
-function normalizeHeaders(headers: [string, string][]): [string, string][] {
+export function normalizeHeaders(headers: [string, string][]): [string, string][] {
   return headers
     .filter(([name]) => {
       const normalized = name.toLowerCase();
@@ -164,7 +164,9 @@ const DECODERS: Record<string, ((bytes: Buffer) => Buffer) | undefined> = {
  * place; `http` hands over the raw bytes. Decoding lets redaction see both.
  */
 function decodeContent(bytes: Buffer, headers: [string, string][]): Buffer {
-  const encodings = (headerValue(headers, "content-encoding") || "").split(",").map((name) => name.trim().toLowerCase());
+  const encodings = (headerValue(headers, "content-encoding") || "")
+    .split(",")
+    .map((name) => name.trim().toLowerCase());
   if (bytes.length === 0 || decodeUtf8(bytes) !== undefined) {
     return bytes;
   }

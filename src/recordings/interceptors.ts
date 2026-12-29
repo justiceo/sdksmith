@@ -9,7 +9,7 @@ export async function createInterceptor(name: string) {
 }
 
 /** Rejects with how to install the interceptors when they are missing. */
-async function importInterceptors() {
+export async function importInterceptors() {
   try {
     return await Promise.all([
       import("@mswjs/interceptors"),

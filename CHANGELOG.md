@@ -6,9 +6,18 @@ This project follows semantic versioning. Patch releases contain compatible bug 
 
 ## 0.11.0
 
+Spectest is now part of sdksmith. See [Testing an API](README.md#testing-an-api), and its last section to move a Spectest project.
+
 ### Added
 
-- `sdksmith/recordings`, to save the HTTP requests a program makes and answer them later without the network: `recordedFetch` for one `fetch`, and `useHttpRecordings` for the whole process. The latter needs the new optional peer dependency `@mswjs/interceptors`.
+- `sdksmith test` sends requests made from the document's examples and links, and from `*.spectest.*` suites, and checks the responses. It lists cases, writes them as a suite to edit, adds invalid requests, reports operation coverage and starts the server under test.
+- `sdksmith/testing` with `runTests` and `planTests`, which can test a `fetch` handler in the same process and check responses with generated Zod schemas. `sdksmith/testing/helpers` has the helpers for suites.
+- `sdksmith/recordings` with `recordedFetch` and `useHttpRecordings`. `--recording` does the same for the outbound requests of the server under test. Spectest's cassettes can be replayed.
+- A `test` option in the config file.
+
+### Changed
+
+- New optional peer dependencies: `ajv` and `ajv-formats` to check responses against the document's JSON Schemas, and `@mswjs/interceptors` to record or throttle a program's requests. Generating code needs none of them.
 
 ## 0.10.2
 

@@ -1,6 +1,6 @@
 # sdksmith
 
-Convert OpenAPI 3.0.x, 3.1.x and 3.2.x documents into Zod 4 validators, inferred TypeScript types, operation metadata, route maps, an optional typed client SDK, an optional typed server that enforces the document's `security`, an optional MCP server (with a Cloudflare Workers entry point and an OAuth authorization server for MCP clients), reusable component validators, security credential validators, and document metadata.
+Convert OpenAPI 3.0.x, 3.1.x and 3.2.x documents into Zod 4 validators, inferred TypeScript types, operation metadata, route maps, an optional typed client SDK, an optional typed server that enforces the document's `security`, an optional MCP server (with a Cloudflare Workers entry point and an OAuth authorization server for MCP clients), reusable component validators, security credential validators, and document metadata. It also [tests an API](#testing-an-api) against its document.
 
 The package exposes a pure library API and a thin CLI. The library returns generated files in memory; the CLI owns reading OpenAPI files and writing generated TypeScript.
 
@@ -114,6 +114,108 @@ git show origin/main:openapi.json | npx sdksmith diff --base - --input api
 ```
 
 `--all` lists compatible changes too. `--allow <code>[@<pointer>]` accepts a breaking change deliberately. Schemas are compared by structure, so renaming a component is not a change.
+
+## Testing an API
+
+`sdksmith test` sends requests made from the document's examples, and checks each response against its documented status, content type and schema:
+
+```sh
+npm install -D ajv ajv-formats              # checks JSON Schemas; not needed with test.operations, below
+npx sdksmith test --input openapi.yaml --base-url http://localhost:3000 --coverage-report
+npx sdksmith test --list                    # what would run, and why the rest would not
+npx sdksmith test --operation getOrder      # one operation, and what it depends on
+npx sdksmith test --negative-tests          # invalid requests too, which must get the documented 4xx
+npx sdksmith test login.spectest.yaml       # one suite, alone
+```
+
+It exits 0 when every case passed, 1 when one did not and 130 when interrupted. `sdksmith test --help` lists the flags. The rest is in the config file's `test` option:
+
+```ts
+export default defineConfig({
+  input: "openapi.yaml",
+  output: "src/generated",
+  test: {
+    baseUrl: "http://localhost:3000",
+    startCmd: "node server.js", // started before the run with PORT set, and stopped after it; optional
+    auth: { bearerAuth: () => ({ headers: { authorization: `Bearer ${process.env.API_TOKEN}` } }) },
+    operations: async () => (await import("./src/generated/api/server.ts")).serverOperations,
+  },
+});
+```
+
+With `operations`, responses are checked by the generated Zod schemas, `x-validations` rules included. Without it they are checked against the document's JSON Schemas, and a warning says which rules are not. The generated TypeScript needs a runtime or loader that resolves imports without extensions, which Node alone does not: use `bunx --bun sdksmith test` or `node --import tsx node_modules/sdksmith/dist/cli.js test`, or import your compiled output.
+
+### Cases from the document
+
+- Each distinctly named example, across parameters, body and responses, is a case called `operationId+example`. An operation without named examples has one case, `operationId`. An example under an error response expects that status.
+- A case that lacks an example, or an `auth` hook for its security scheme, is skipped with the reason; `--fail-on-warning` turns that into a failure. `--synthesize-examples` makes values up from the schemas.
+- A response's `links` supply the parameters that have no example, and order the cases: `getOrder` runs after the `createOrder` whose ID it uses. Beside the standard expressions, `$generated.<field>` and `$state.<key>` work. `x-spectest-requestBodyTarget` on a link sets one field of the body, by JSON pointer.
+- `{{uuid}}`, `{{timestamp}}` and `{{shortId}}` in an example become fresh values on every run.
+- `x-spectest`, on an operation or an example, adjusts a case: `status`, `tags`, `skip`, `skipReason`, `phase` (`setup`, `main` or `teardown`), `dependsOn`, `security` (a variant of the auth hook, or `none`), `generate`, `beforeSend` and `postTest` (names in `test.hooks`), `captureFromLogs`, and `negative`.
+
+### Suites
+
+`*.spectest.{js,mjs,cjs,ts,json,yaml}` files under `./test` hold cases of your own, with or without a document. `--write-suites <dir>` writes the document's cases as such a file, to edit.
+
+```js
+export default {
+  name: "Login",
+  setup: [{ name: "reset", endpoint: "/test/reset", request: { method: "POST" } }],
+  tests: [
+    {
+      name: "log in",
+      endpoint: "/login",
+      request: { method: "POST", body: { user: "ada" } },
+      response: { status: 200, json: { ok: true } }, // also headers, and schema: Zod or JSON Schema
+    },
+    { name: "profile", endpoint: "/me", dependsOn: ["log in"], request: { credentials: "include" } },
+  ],
+};
+```
+
+`sdksmith/testing` exports the `TestCase` and `TestSuite` types, and `sdksmith/testing/helpers` has `focus`, `skip`, `setup`, `teardown`, `delay`, `repeat`, `bombard`, `recording` and the hook composers. Loading a config file or a JavaScript suite runs its code, even with `--list`.
+
+### In a test runner
+
+`runTests` never exits the process, prints or looks for files on its own. Give it a `fetch` to test a handler in the same process:
+
+```ts
+import { runTests } from "sdksmith/testing";
+
+const run = await runTests({ input: "openapi.yaml", fetch: server.fetch, operations: serverOperations });
+expect(run.results.filter(({ status }) => status === "failed")).toEqual([]);
+expect(run.passed).toBe(true);
+```
+
+`run.coverage` has a row for each operation, and `planTests` returns the cases without running them.
+
+### Recording a server's outbound requests
+
+`--recording record` saves the HTTP requests that the started server makes to `.spectest/cassette.json`, and `--recording replay` answers them from it. In replay, a request without a recording fails rather than reach the network. This needs [`@mswjs/interceptors`](#recording-http-requests) and a `startCmd` that runs Node or Bun directly.
+
+Credential headers are redacted by default; `recordingRedact` adds `headers`, `query`, `fields` and `values`. `outboundThrottle` limits the server's request rate to a backend: `[{ match: "api.example.com", rps: 5 }]`.
+
+### Coming from Spectest
+
+This is Spectest 3 as part of sdksmith. Suites, `x-spectest` and cassettes work as they are.
+
+| Spectest | sdksmith |
+| --- | --- |
+| `spectest --openapi <path>` | `sdksmith test --input <path>` |
+| `spectest generate openapi-tests --output <dir>` | `sdksmith test --write-suites <dir>` |
+| `spectest.config.js` | the `test` option of `sdksmith.config.*` |
+| `openapi`, `openapiAuth`, `openapiHooks`, `openapiNegativeTests` | `input` (top level), `test.auth`, `test.hooks`, `test.negativeTests` |
+| `--tags a,b` | `--tag a --tag b` |
+| `spectest/helpers`, `spectest/recordings` | `sdksmith/testing/helpers`, `sdksmith/recordings` |
+
+What changed:
+
+- Nothing is started unless `startCmd` is set, and `PORT` comes from `baseUrl` instead of being 8080.
+- A case without a `status` expects any 2xx, where it accepted anything.
+- `headers: { name: true }` now fails when the header is missing.
+- `repeat` runs one after the other.
+- Selecting cases also selects those they depend on.
+- `userAgent` is sent as written. The `proxy` option, which did nothing, is gone.
 
 ## Recording HTTP requests
 

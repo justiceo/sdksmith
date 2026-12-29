@@ -1,7 +1,7 @@
 {
   "name": "sdksmith",
   "version": "0.11.0",
-  "description": "Convert OpenAPI 3.x documents to Zod 4 validators and route metadata.",
+  "description": "Convert OpenAPI 3.x documents to Zod 4 validators, clients and servers, and test APIs against them.",
   "license": "MIT",
   "author": "Justice O.",
   "repository": {
@@ -12,7 +12,7 @@
     "url": "https://github.com/justiceo/sdksmith/issues"
   },
   "homepage": "https://github.com/justiceo/sdksmith#readme",
-  "keywords": ["openapi", "zod", "typescript", "codegen", "schema", "validation"],
+  "keywords": ["openapi", "zod", "typescript", "codegen", "schema", "validation", "api-testing", "contract-testing"],
   "engines": {
     "node": ">=20"
   },
@@ -24,6 +24,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "import": "./dist/testing/index.js"
+    },
+    "./testing/helpers": {
+      "types": "./dist/testing/helpers.d.ts",
+      "import": "./dist/testing/helpers.js"
     },
     "./recordings": {
       "types": "./dist/recordings/index.d.ts",
@@ -51,11 +59,15 @@
   },
   "peerDependenciesMeta": {
     "@marcbachmann/cel-js": { "optional": true },
-    "@mswjs/interceptors": { "optional": true }
+    "@mswjs/interceptors": { "optional": true },
+    "ajv": { "optional": true },
+    "ajv-formats": { "optional": true }
   },
   "peerDependencies": {
     "@marcbachmann/cel-js": "^8.0.1",
     "@mswjs/interceptors": "^0.41.9",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "zod": "^4.1.12"
   },
   "devDependencies": {
@@ -63,6 +75,8 @@
     "@marcbachmann/cel-js": "^8.0.1",
     "@mswjs/interceptors": "^0.41.9",
     "@types/node": "^24.19.5",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "knip": "^6.56.2",
     "typescript": "^5.9.3",
     "zod": "^4.6.7"

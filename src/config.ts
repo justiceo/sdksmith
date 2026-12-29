@@ -1,6 +1,7 @@
 import type { ConvertOpenApiToZodOptions } from "./core.js";
 import { asRecord } from "./emit.js";
 import type { LintRules } from "./lint.js";
+import type { TestConfig } from "./testing/types.js";
 
 /**
  * What `sdksmith.config.*` exports by default: the library's options, plus where the document is and where the output
@@ -27,6 +28,8 @@ export interface SdksmithConfig extends ConvertOpenApiToZodOptions {
     /** Breaking changes that are accepted: a change code, optionally `@` a JSON pointer prefix. */
     allow?: string[];
   };
+  /** How `sdksmith test` runs. */
+  test?: TestConfig;
 }
 
 /** Types a config file's default export. */
@@ -45,6 +48,7 @@ const configKeys: Record<keyof SdksmithConfig, true> = {
   failOnWarning: true,
   lint: true,
   diff: true,
+  test: true,
   outputMode: true,
   outputFileName: true,
   schemaNamePrefix: true,

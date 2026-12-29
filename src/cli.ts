@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import type { SdksmithConfig } from "./config.js";
-import { loadConfigFile } from "./config-file.js";
+import { configPath, loadConfigFile } from "./config-file.js";
 import type { ConvertOpenApiToZodOptions } from "./core.js";
 import { type ApiChange, diffOpenApiDocuments } from "./diff.js";
 import { asRecord } from "./emit.js";
@@ -34,9 +34,11 @@ type ParsedCli = CliFlags | { command: "help" } | { command: "version" };
 const usage = `Usage: sdksmith --input <path> --output <dir> [options]
        sdksmith lint [--input <path>]
        sdksmith diff --base <path|-> [--input <path>] [--all] [--allow <code>[@<pointer>]]
+       sdksmith test [suite] [options]
 
 Convert an OpenAPI 3.0.x, 3.1.x or 3.2.x YAML/JSON document into Zod 4 validators.
 lint checks the document against the config file's rules; diff lists what changed since --base.
+test runs cases made from the document against an API; see sdksmith test --help.
 
 Options also come from sdksmith.config.{ts,mts,js,mjs,json} in the working directory; a flag overrides it.
 
@@ -289,17 +291,23 @@ interface Settings {
   config: SdksmithConfig;
 }
 
-// A path in the config file is relative to that file; it is shown (in lint output, say) relative to where sdksmith runs.
-function configPath(directory: string, path: string | undefined): string | undefined {
-  return path === undefined ? undefined : relative(process.cwd(), resolve(directory, path)) || ".";
-}
-
 async function resolveSettings(flags: CliFlags): Promise<Settings> {
   const loaded =
     flags.noConfig && flags.config === undefined ? undefined : await loadConfigFile(flags.config, process.cwd());
   const config = loaded?.config ?? {};
   const directory = loaded?.directory ?? process.cwd();
-  const { input, output, bundle, failOnWarning, singleFile, outputFile, lint: _lint, diff: _diff, ...options } = config;
+  const {
+    input,
+    output,
+    bundle,
+    failOnWarning,
+    singleFile,
+    outputFile,
+    lint: _lint,
+    diff: _diff,
+    test: _test,
+    ...options
+  } = config;
   const convert: ConvertOpenApiToZodOptions = {
     ...options,
     outputMode: options.outputMode ?? (singleFile === undefined ? undefined : singleFile ? "singleFile" : "multiFile"),
@@ -422,7 +430,14 @@ async function diff(flags: CliFlags, settings: Settings): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const flags = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv[0] === "test" && !argv.includes("--version")) {
+    // Loaded here so that the other commands do not wait for the test runner.
+    const { runTestCommand } = await import("./testing/cli.js");
+    await runTestCommand(argv.slice(1));
+    return;
+  }
+  const flags = parseArgs(argv);
   if (flags.command === "help") {
     process.stdout.write(usage);
     return;
