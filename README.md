@@ -115,6 +115,10 @@ git show origin/main:openapi.json | npx sdksmith diff --base - --input api
 
 `--all` lists compatible changes too. `--allow <code>[@<pointer>]` accepts a breaking change deliberately. Schemas are compared by structure, so renaming a component is not a change.
 
+## Recording HTTP requests
+
+`sdksmith/recordings` saves the HTTP requests a program makes to a file, a cassette, and answers them from it later. `recordedFetch` wraps one `fetch`. `useHttpRecordings` covers every request the process makes, and needs `npm install -D @mswjs/interceptors`.
+
 ## Library API
 
 ```ts

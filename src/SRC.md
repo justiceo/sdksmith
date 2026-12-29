@@ -89,6 +89,9 @@ ownership and testability, not a change in generation strategy.
   - Loads OpenAPI YAML/JSON documents from disk.
   - Used by the CLI and tests, not by the core converter API.
 
+- `recordings/`
+  - `sdksmith/recordings`: the cassette format, redaction and request interception.
+
 - `cli.ts`
   - Command-line interface.
   - Parses flags, loads documents, calls `convertOpenApiToZod`, writes outputs,

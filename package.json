@@ -1,6 +1,6 @@
 {
   "name": "sdksmith",
-  "version": "0.10.2",
+  "version": "0.11.0",
   "description": "Convert OpenAPI 3.x documents to Zod 4 validators and route metadata.",
   "license": "MIT",
   "author": "Justice O.",
@@ -24,6 +24,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./recordings": {
+      "types": "./dist/recordings/index.d.ts",
+      "import": "./dist/recordings/index.js"
     }
   },
   "files": ["CHANGELOG.md", "dist"],
@@ -46,15 +50,18 @@
     "yaml": "^2.8.0"
   },
   "peerDependenciesMeta": {
-    "@marcbachmann/cel-js": { "optional": true }
+    "@marcbachmann/cel-js": { "optional": true },
+    "@mswjs/interceptors": { "optional": true }
   },
   "peerDependencies": {
     "@marcbachmann/cel-js": "^8.0.1",
+    "@mswjs/interceptors": "^0.41.9",
     "zod": "^4.1.12"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
     "@marcbachmann/cel-js": "^8.0.1",
+    "@mswjs/interceptors": "^0.41.9",
     "@types/node": "^24.19.5",
     "knip": "^6.56.2",
     "typescript": "^5.9.3",

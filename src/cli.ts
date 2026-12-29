@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import type { SdksmithConfig } from "./config.js";
 import { loadConfigFile } from "./config-file.js";
@@ -10,6 +10,7 @@ import { publicDocument } from "./filter.js";
 import { convertOpenApiToZod } from "./index.js";
 import { lintOpenApiDocument } from "./lint.js";
 import { loadOpenApiDocument, loadOpenApiSource, parseOpenApiText } from "./loader.js";
+import { readPackageVersion } from "./version.js";
 
 type Command = "generate" | "lint" | "diff";
 
@@ -87,14 +88,6 @@ diff:
   --help, -h                  Print this help text.
   --version, -v               Print the package version.
 `;
-
-async function readPackageVersion(): Promise<string> {
-  const packageJsonUrl = new URL("../package.json", import.meta.url);
-  const packageJson = JSON.parse(await readFile(packageJsonUrl, "utf8")) as {
-    version?: unknown;
-  };
-  return typeof packageJson.version === "string" ? packageJson.version : "0.0.0";
-}
 
 function isFlag(value: string | undefined): boolean {
   return value === undefined || value.startsWith("-");

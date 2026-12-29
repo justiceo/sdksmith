@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
+## 0.11.0
+
+### Added
+
+- `sdksmith/recordings`, to save the HTTP requests a program makes and answer them later without the network: `recordedFetch` for one `fetch`, and `useHttpRecordings` for the whole process. The latter needs the new optional peer dependency `@mswjs/interceptors`.
+
 ## 0.10.2
 
 ### Fixed
