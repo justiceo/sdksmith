@@ -2,10 +2,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished }
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type RunOptions, runTests, type StorageConfig, type TestCase } from "../src/testing/index.js";
-import { freeUrl } from "./ports.js";
+import { close, freeUrl, listen } from "./ports.js";
 
 const server = resolve("test/testing-fixtures/servers/storage.mjs");
 
@@ -261,6 +262,20 @@ users:
 });
 
 describe("the steps", () => {
+  it("keep the results of the cases when the data cannot be read, and a password out of messages", async () => {
+    let path = "";
+    const main = await sqlite(undefined, {
+      init: ({ url }) => {
+        path = url.slice("file:".length);
+      },
+    });
+    const tests = cases({ a: {} }, { postTest: () => writeFile(path, "not a database, but long enough to be read") });
+    const { passed, summary, problems } = await run({ main }, tests);
+    expect([passed, summary.passed, problems]).toEqual([false, 1, expect.stringContaining("main: ")]);
+    const wrong: StorageConfig = { type: "postgres", url: "user:hunter2@db" };
+    await expect(run({ main: wrong }, cases({ a: {} }))).rejects.toThrow("Storage main: url is not the URL");
+  });
+
   it("can be extended and replaced", async () => {
     const seen: unknown[] = [];
     const main = await sqlite(undefined, {
@@ -411,10 +426,13 @@ stream:
     const { problems } = await run({ main, cache }, other, { traceStorage: true });
     expect(problems).toContain('string: unexpected { key: late, value: "1" } (by late)');
     expect(problems.match(/\(by/g)).toHaveLength(1);
-    // Nothing is left behind, so there is always a database to take.
-    for (let round = 0; round < 3; round++) {
-      await run({ cache: { type: "redis", url: redisUrl } }, cases({ a: {} }));
+    // Nothing is left behind, so the first one is free again, unless the URL names it.
+    const taken: string[] = [];
+    const verify: StorageConfig["verify"] = ({ url }) => void taken.push(new URL(url).pathname);
+    for (const path of ["", "", "/1"]) {
+      await run({ cache: { type: "redis", url: redisUrl + path, verify } }, cases({ a: {} }));
     }
+    expect(taken).toEqual(["/1", "/1", "/2"]);
   });
 });
 
@@ -562,6 +580,32 @@ users:
 `);
     const again = await run({ main }, tests);
     expect([again.passed, again.problems]).toEqual([true, ""]);
+  });
+
+  it("refuses a DynamoDB whose tables are everyone's, and leaves them", async () => {
+    const actions: string[] = [];
+    // Answers as DynamoDB Local does with -sharedDb: tables do not depend on the access key.
+    const names = new Set<string>();
+    const shared = http.createServer(async (request, response) => {
+      let text = "";
+      for await (const chunk of request) {
+        text += chunk;
+      }
+      const action = String(request.headers["x-amz-target"]).split(".")[1]!;
+      const { TableName: name } = JSON.parse(text);
+      actions.push(action);
+      if (action === "CreateTable") {
+        names.add(name);
+      } else if (action === "DeleteTable") {
+        names.delete(name);
+      }
+      response.end(JSON.stringify({ TableNames: [...names] }));
+    });
+    const url = await listen(shared);
+    onTestFinished(() => close(shared));
+
+    await expect(run({ main: { type: "dynamodb", url } }, cases({ a: {} }))).rejects.toThrow("without -sharedDb");
+    expect(actions).toEqual(["CreateTable", "ListTables", "DeleteTable"]);
   });
 
   onDatabase("TEST_DYNAMODB_URL", "loads and compares DynamoDB", async (url) => {

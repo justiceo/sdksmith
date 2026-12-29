@@ -36,8 +36,11 @@ export async function openMongodb(url: string, storage: string): Promise<Databas
       );
     },
     remove: async () => {
-      await database.dropDatabase();
-      await client.close();
+      try {
+        await database.dropDatabase();
+      } finally {
+        await client.close();
+      }
     },
   };
 }

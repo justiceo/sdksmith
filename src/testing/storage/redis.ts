@@ -42,8 +42,11 @@ export async function openRedis(url: string): Promise<Database> {
       });
     },
     remove: async () => {
-      await send("FLUSHDB");
-      connection.close();
+      try {
+        await send("FLUSHDB");
+      } finally {
+        connection.close();
+      }
     },
   };
 }
@@ -51,12 +54,14 @@ export async function openRedis(url: string): Promise<Database> {
 type Send = (...command: string[]) => Promise<Reply | null>;
 
 async function claimDatabase({ send }: { send: Send }, url: string): Promise<number> {
-  // The first one is what programs use when they are not told, so it is left alone.
-  for (let index = 1; index < 16; index++) {
+  // The first one is what programs use when they are not told. It is left alone, and so is the one that the URL names.
+  const named = Number(new URL(url).pathname.slice(1));
+  const indexes = Array.from({ length: 15 }, (_item, index) => index + 1).filter((index) => index !== named);
+  for (const index of indexes) {
     try {
       await send("SELECT", String(index));
     } catch (error) {
-      if (index === 1) {
+      if (index === indexes[0]) {
         throw error;
       }
       break;

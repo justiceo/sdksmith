@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { parse } from "yaml";
 import { asRecord } from "../../emit.js";
 import type { StorageRow } from "../types.js";
-import { type Database, exactNumber, type SchemaFile, type Table } from "./database.js";
+import { type Database, exactNumber, type SchemaFile, type Table, temporaryName } from "./database.js";
 
 interface TableDescription {
   KeySchema: { AttributeName: string; KeyType: "HASH" | "RANGE" }[];
@@ -17,8 +17,8 @@ interface TableDescription {
 export async function openDynamodb(url: string): Promise<Database> {
   const accessKey = `sdksmith${randomBytes(8).toString("hex")}`;
   const region = process.env.AWS_REGION || "us-east-1";
-  const call = async (action: string, input: object): Promise<Record<string, unknown>> => {
-    const credential = `${accessKey}/20260101/${region}/dynamodb/aws4_request`;
+  const call = async (action: string, input: object, key = accessKey): Promise<Record<string, unknown>> => {
+    const credential = `${key}/20260101/${region}/dynamodb/aws4_request`;
     const response = await fetch(url, {
       method: "POST",
       headers: {
@@ -57,7 +57,18 @@ export async function openDynamodb(url: string): Promise<Database> {
       (page) => page.TableNames as string[],
     );
 
-  if ((await tableNames()).length > 0) {
+  // With -sharedDb all keys see the same tables, and removing "ours" would remove everyone's.
+  const probe = {
+    TableName: temporaryName("probe"),
+    KeySchema: [{ AttributeName: "id", KeyType: "HASH" }],
+    AttributeDefinitions: [{ AttributeName: "id", AttributeType: "S" }],
+    BillingMode: "PAY_PER_REQUEST",
+  };
+  const otherKey = `${accessKey}other`;
+  await call("CreateTable", probe, otherKey);
+  const isShared = (await tableNames()).length > 0;
+  await call("DeleteTable", { TableName: probe.TableName }, otherKey);
+  if (isShared) {
     throw new Error(`DynamoDB at ${url} shares its tables with everyone. Start it without -sharedDb.`);
   }
   return {

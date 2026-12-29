@@ -125,14 +125,25 @@ export class StorageSet {
   /** Checks the final data. Call it once the server has stopped, and so written all it will. */
   async verify(outcome: RunOutcome): Promise<ConversionDiagnostic[]> {
     const tables = new Map<string, Table[]>();
-    for (const { name, config, database } of this.storages) {
-      if (config.afterPath !== undefined || config.verify) {
-        tables.set(name, await inStorage(name, () => database.read()));
+    const problems: ConversionDiagnostic[] = [];
+    const report = (name: string, error: unknown): void => {
+      const message = `${name}: ${(error as Error).message}`;
+      problems.push({ level: "error", code: "testing.storage", message, path: this.options.storage[name]!.afterPath });
+    };
+    const checked = this.storages.filter(({ config }) => config.afterPath !== undefined || config.verify);
+    for (const { name, database } of checked) {
+      try {
+        tables.set(name, await database.read());
+      } catch (error) {
+        report(name, error);
       }
     }
+    if (problems.length > 0) {
+      // IDs refer to each other across storages, so one that cannot be read leaves nothing to compare.
+      return problems;
+    }
     let review: Promise<Review> | undefined;
-    const problems: ConversionDiagnostic[] = [];
-    for (const { name, config, database, env } of this.storages) {
+    for (const { name, config, database, env } of checked) {
       const runDefault = async (): Promise<void> => {
         if (config.afterPath !== undefined && this.isComparable(name, config.afterPath, outcome)) {
           review ??= this.review(tables);
@@ -150,8 +161,7 @@ export class StorageSet {
             })
           : runDefault());
       } catch (error) {
-        const message = `${name}: ${(error as Error).message}`;
-        problems.push({ level: "error", code: "testing.storage", message, path: config.afterPath });
+        report(name, error);
       }
     }
     return problems;

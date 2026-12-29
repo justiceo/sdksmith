@@ -51,7 +51,8 @@ export function temporaryName(storage: string): string {
 export function withDatabase(url: string, database: string): string {
   const [, server, , query = ""] = /^([a-z][\w+]*:\/\/[^/?]*)(\/[^?]*)?(\?.*)?$/i.exec(url) ?? [];
   if (server === undefined) {
-    throw new Error(`"${url}" is not the URL of a database.`);
+    // Without the URL, which may hold a password.
+    throw new Error("url is not the URL of a database server, such as postgres://localhost:5432.");
   }
   return `${server}/${database}${query}`;
 }
