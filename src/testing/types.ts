@@ -210,6 +210,51 @@ export interface TestOperation {
 
 export type TestOperations = Record<string, TestOperation>;
 
+export type StorageType = "postgres" | "mysql" | "sqlite" | "d1" | "mongodb" | "dynamodb" | "redis";
+
+/** A row, item, document or key, by column. */
+export type StorageRow = Record<string, unknown>;
+
+export interface StorageInitContext {
+  /** Where the temporary database is. */
+  url: string;
+  /** What the server's environment gets for it. */
+  env: Record<string, string>;
+  /** Does what happens without an override. */
+  runDefault(): Promise<void>;
+}
+
+export interface StorageVerifyContext extends StorageInitContext {
+  /** All the data after the run, by table. */
+  tables: Record<string, StorageRow[]>;
+  results: TestResult[];
+  /** False when only some of the cases ran: the default step then compares nothing. */
+  isFullRun: boolean;
+}
+
+/** A temporary database that is made for a run, given to the server, and removed afterwards. */
+export interface StorageConfig {
+  type: StorageType;
+  /** The database server. A database it names is left alone: the run makes its own. Not for sqlite and d1. */
+  url?: string;
+  /** For d1: the `database_id` in the Wrangler config. */
+  databaseId?: string;
+  /** A file, or a folder of them in order: SQL, or for dynamodb the input of CreateTable. */
+  schemaPath?: string;
+  /** The rows to start from, as YAML. */
+  beforePath?: string;
+  /** The rows to expect after a full run, as YAML. Recorded when the file does not exist. */
+  afterPath?: string;
+  /** The variable that gets the URL, or a function that makes all variables from the default ones. */
+  env?: string | ((defaults: Record<string, string>) => Record<string, string>);
+  /** What `afterPath` leaves out: `table`, or the values of `table.column` or `*.column`. */
+  ignore?: string[];
+  /** Replaces the step that fills the database, or extends it by calling `runDefault`. */
+  init?: (context: StorageInitContext) => void | Promise<void>;
+  /** Replaces the step that checks the data, or extends it by calling `runDefault`. Throws to fail the run. */
+  verify?: (context: StorageVerifyContext) => void | Promise<void>;
+}
+
 export interface TestConfig extends RecordingBehaviorOptions {
   /** Where the API is. A path in it is a prefix of every endpoint. */
   baseUrl?: string;
@@ -264,6 +309,10 @@ export interface TestConfig extends RecordingBehaviorOptions {
   /** Default `.spectest/cassette.json`. */
   recordingFile?: string;
   outboundThrottle?: OutboundThrottleRule[];
+  /** The databases of the server that `startCmd` starts, by a name of your choice. */
+  storage?: Record<string, StorageConfig>;
+  /** Run one case at a time, to tell which one made each difference in stored data. */
+  traceStorage?: boolean;
 }
 
 /**

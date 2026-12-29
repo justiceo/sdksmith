@@ -19,6 +19,8 @@ export interface ServerOptions {
   outboundThrottle?: OutboundThrottleRule[];
   onProgress?: (message: string) => void;
   signal?: AbortSignal;
+  /** Variables for the server and its build. An empty one is removed. */
+  env?: Record<string, string>;
 }
 
 /** How long the preload's announcement may trail behind the first health check that passes. */
@@ -50,6 +52,12 @@ export class TestServer {
         throw new Error(`A server is already running at ${baseUrl}.`);
       }
       if (runningServer === "reuse") {
+        if (Object.keys(this.options.env ?? {}).length > 0) {
+          throw new Error(
+            `A server that already runs at ${baseUrl} does not use this run's storage. Stop it, or set runningServer ` +
+              'to "kill".',
+          );
+        }
         if (this.isInstrumented) {
           throw new Error(
             `Recording and outboundThrottle need a server that sdksmith starts, but one already runs at ${baseUrl}. ` +
@@ -63,7 +71,7 @@ export class TestServer {
     }
     if (buildCmd) {
       this.progress(`Building: ${buildCmd}`);
-      await runBuild(buildCmd, signal);
+      await runBuild(buildCmd, this.environment, signal);
     }
     this.progress(`Starting: ${this.options.startCmd}`);
     try {
@@ -119,6 +127,11 @@ export class TestServer {
     return port || (protocol === "https:" ? "443" : "80");
   }
 
+  private get environment(): NodeJS.ProcessEnv {
+    const { env = {} } = this.options;
+    return Object.fromEntries(Object.entries({ ...process.env, ...env }).filter(([name]) => env[name] !== ""));
+  }
+
   private progress(message: string): void {
     this.options.onProgress?.(message);
   }
@@ -141,7 +154,7 @@ export class TestServer {
       detached: process.platform !== "win32",
       stdio: cassette ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
       env: {
-        ...process.env,
+        ...this.environment,
         // biome-ignore lint/style/useNamingConvention: environment variables are upper case
         PORT: this.port,
         ...preloadVariables(preloads),
@@ -303,9 +316,9 @@ function killListener(port: string): void {
   }
 }
 
-async function runBuild(command: string, signal?: AbortSignal): Promise<void> {
+async function runBuild(command: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
   const [file, ...args] = splitCommand(command);
-  const child = spawn(file!, args, { stdio: ["ignore", "pipe", "pipe"], signal });
+  const child = spawn(file!, args, { stdio: ["ignore", "pipe", "pipe"], env, signal });
   const output: string[] = [];
   child.stdout.setEncoding("utf8").on("data", (text: string) => output.push(text));
   child.stderr.setEncoding("utf8").on("data", (text: string) => output.push(text));

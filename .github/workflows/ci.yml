@@ -11,6 +11,30 @@ jobs:
     name: Build and test
     runs-on: ubuntu-latest
 
+    # For test/testing-storage.test.ts, which skips the databases it has no URL for.
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: password
+        ports: [ "5432:5432" ]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: password
+        ports: [ "3306:3306" ]
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -ppassword" --health-interval 2s --health-retries 60
+      mongodb:
+        image: mongo:8
+        ports: [ "27017:27017" ]
+      dynamodb:
+        image: amazon/dynamodb-local:latest
+        ports: [ "8000:8000" ]
+      redis:
+        image: redis:8-alpine
+        ports: [ "6379:6379" ]
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -40,6 +64,12 @@ jobs:
 
       - name: Test
         run: bun test
+        env:
+          TEST_POSTGRES_URL: postgres://postgres:password@127.0.0.1:5432
+          TEST_MYSQL_URL: mysql://root:password@127.0.0.1:3306?allowPublicKeyRetrieval=true
+          TEST_MONGODB_URL: mongodb://127.0.0.1:27017
+          TEST_DYNAMODB_URL: http://127.0.0.1:8000
+          TEST_REDIS_URL: redis://127.0.0.1:6379
 
       - name: Package dry run
         run: bun run pack:dry-run

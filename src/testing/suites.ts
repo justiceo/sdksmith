@@ -6,12 +6,13 @@ import { parse } from "yaml";
 import { asRecord } from "../emit.js";
 import type { TestCase, TestSuite } from "./types.js";
 
+const suiteKeys = ["setup", "tests", "teardown"];
 const defaultPattern = "\\.spectest\\.(?:[cm]?[jt]s|json|ya?ml)$";
 
 /** The suite files under a folder, by path. */
 export async function findSuites(testDir: string, filePattern = defaultPattern): Promise<string[]> {
   if (!existsSync(testDir)) {
-    return [];
+    throw new Error(`There is no folder ${testDir} to find suites in.`);
   }
   const pattern = new RegExp(filePattern);
   const names = await readdir(testDir, { recursive: true });
@@ -27,7 +28,7 @@ export async function resolveSuite(name: string, testDir: string): Promise<strin
   if (direct) {
     return direct;
   }
-  const matches = (await findSuites(testDir)).filter((file) => path.basename(file) === name);
+  const matches = (existsSync(testDir) ? await findSuites(testDir) : []).filter((file) => path.basename(file) === name);
   if (matches.length === 1) {
     return matches[0]!;
   }
@@ -54,6 +55,12 @@ export async function loadSuite(file: string): Promise<TestSuite & { name: strin
   const suite = asRecord(exported);
   if (!suite || ![suite.tests, suite.setup, suite.teardown].some(Array.isArray)) {
     throw new Error(`${name} must export a list of test cases, or an object with "tests".`);
+  }
+  for (const key of Object.keys(suite)) {
+    const known = suiteKeys.find((item) => item === key.toLowerCase());
+    if (known && (known !== key || !Array.isArray(suite[key]))) {
+      throw new Error(`${name} has "${key}", which must be "${known}" and a list of test cases.`);
+    }
   }
   return {
     ...suite,

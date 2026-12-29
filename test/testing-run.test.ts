@@ -376,6 +376,20 @@ describe("a run", () => {
     expect(errors(result)).toMatchObject({ main: "failed-precondition: setup did not pass", down: "passed" });
   });
 
+  it("fails when a setup case lacks what it needs, and leaves out the rest", async () => {
+    const setup = [{ name: "seed", endpoint: "/seed", beforeSend: "nope" }];
+    const tests = [{ name: "a", endpoint: "/a" }];
+    const { passed, received, ...result } = await run({ suites: [{ setup, tests }] });
+
+    expect([passed, received]).toEqual([false, []]);
+    expect(errors(result)).toEqual({
+      seed: "skipped: no beforeSend in the hook 'nope'",
+      a: "failed-precondition: setup did not pass",
+    });
+    const onPurpose = [{ name: "seed", endpoint: "/seed", skip: true }];
+    expect((await run({ suites: [{ setup: onPurpose, tests }] })).passed).toBe(true);
+  });
+
   it("repeats in turn, bombards at once, and links to the first attempt", async () => {
     let active = 0;
     let most = 0;

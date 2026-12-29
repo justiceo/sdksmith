@@ -35,8 +35,8 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-function start(args: string[]) {
-  const child = spawn("bun", [cli, "test", ...args], { cwd: directory, stdio: ["ignore", "pipe", "pipe"] });
+function start(args: string[], env = process.env) {
+  const child = spawn("bun", [cli, "test", ...args], { cwd: directory, stdio: ["ignore", "pipe", "pipe"], env });
   const output = { stdout: "", stderr: "" };
   child.stdout.on("data", (chunk) => (output.stdout += chunk));
   child.stderr.on("data", (chunk) => (output.stderr += chunk));
@@ -48,6 +48,11 @@ function start(args: string[]) {
 
 function run(...args: string[]) {
   return start(args).finished;
+}
+
+function runOutsideCi(...args: string[]) {
+  const { CI: _ci, ...env } = process.env;
+  return start(args, env).finished;
 }
 
 async function writeSuite(path: string, tests: object[]) {
@@ -75,6 +80,38 @@ describe("sdksmith test", () => {
     expect(stdout).toContain("expected status 2XX, got 500");
     expect(stdout).toContain("1 passed, 1 failed of 2");
     expect(requests.sort()).toEqual(["GET /", "GET /fail"]);
+  });
+
+  it("refuses a suite whose setup it would otherwise ignore", async () => {
+    await mkdir(join(directory, "test"));
+    const suite = { setUp: [{ name: "seed", endpoint: "/seed" }], tests: [{ name: "a", endpoint: "/a" }] };
+    await writeFile(join(directory, "test/a.spectest.json"), JSON.stringify(suite));
+    const { status, stderr } = await run("--base-url", baseUrl);
+
+    expect([status, stderr, requests]).toEqual([1, expect.stringContaining('must be "setup" and a list'), []]);
+  });
+
+  it("compares stored data only when no flag leaves cases out", async () => {
+    await writeSuite("project/test/a.spectest.json", [
+      { name: "a", endpoint: "/a" },
+      { name: "b", endpoint: "/b" },
+    ]);
+    const main = { type: "sqlite", schemaPath: "schema.sql", beforePath: "before.yaml", afterPath: "after.yaml" };
+    const test = { baseUrl: await freeUrl(), startCmd: `node ${fixtureServer}`, testDir: "test", storage: { main } };
+    await writeFile(join(directory, "project/sdksmith.config.json"), JSON.stringify({ test }));
+    await writeFile(join(directory, "project/schema.sql"), "CREATE TABLE t (id INTEGER PRIMARY KEY);");
+    await writeFile(join(directory, "project/before.yaml"), "t: [{ id: 1 }]");
+    const config = ["--config", "project/sdksmith.config.json"];
+
+    const partial = await run(...config, "--filter", ".");
+    expect([partial.status, partial.stderr]).toEqual([0, expect.stringContaining("main is not compared")]);
+    const subfolder = await runOutsideCi(...config, "--test-dir", "project");
+    expect(subfolder.stderr).toContain("main is not compared");
+    const full = await runOutsideCi(...config, "--test-dir", "project/test");
+    expect([full.status, full.stderr]).toEqual([0, expect.stringContaining("Recorded project/after.yaml")]);
+    await writeFile(join(directory, "project/before.yaml"), "t: [{ id: 2 }]");
+    const changed = await run(...config);
+    expect([changed.status, changed.stderr]).toEqual([1, expect.stringContaining("t: missing { id: 1 }")]);
   });
 
   it("runs only the suite it is given, by path or by name", async () => {
@@ -227,6 +264,8 @@ describe("sdksmith test", () => {
       [["--list", "--write-suites", "x", "--input", links], "Use either --list or --write-suites."],
       [["--rps", "fast"], "command line.rps must be a positive number."],
       [["--include-server"], "--include-server"],
+      [["--input", links, "--test-dir", "typo"], "There is no folder typo to find suites in."],
+      [["--input", links, "--base-url", baseUrl, "--build-cmd", "false"], "buildCmd only runs before startCmd"],
     ];
     const results = await Promise.all(failures.map(([args]) => run(...args)));
 

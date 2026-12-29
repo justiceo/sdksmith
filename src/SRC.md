@@ -98,6 +98,14 @@ ownership and testability, not a change in generation strategy.
   - Cases are plain data. Links, credentials and hooks stay by name until a request is sent, so a
     plan can be printed or written to a file.
 
+- `testing/storage/`
+  - The databases of `test.storage`. `index.ts` makes, fills, checks and removes them; one file for each
+    kind of database implements the `Database` interface of `database.ts`, and is loaded only when used.
+  - `notation.ts` reads and writes placeholders, `data-file.ts` the YAML files. `labels.ts` finds
+    generated IDs and times in stored data, and `compare.ts` pairs expected rows with stored ones.
+  - A comparison checks placeholders against the stored values. Labelling only decides what is
+    recorded and which rows are tried first, so a wrong guess there never fails a run.
+
 - `recordings/`
   - `sdksmith/recordings`: the cassette format, redaction and request interception.
   - `preload.ts` and `testing/throttle-preload.ts` are loaded into the server under test, not imported.

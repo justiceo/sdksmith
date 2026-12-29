@@ -195,6 +195,68 @@ expect(run.passed).toBe(true);
 
 Credential headers are redacted by default; `recordingRedact` adds `headers`, `query`, `fields` and `values`. `outboundThrottle` limits the server's request rate to a backend: `[{ match: "api.example.com", rps: 5 }]`.
 
+### Stored data
+
+`storage` gives the server that `startCmd` starts temporary databases, and checks what the run leaves in them:
+
+```ts
+test: {
+  baseUrl: "http://localhost:3000",
+  startCmd: "node server.js",
+  storage: {
+    main: {
+      type: "postgres", // or mysql, sqlite, d1, mongodb, dynamodb, redis
+      url: "postgres://localhost:5432", // the database server; not for sqlite and d1
+      schemaPath: "./db/schema.sql", // or a folder of migrations
+      beforePath: "./test/main.before.yaml", // the rows to start from; you write it
+      afterPath: "./test/main.after.yaml", // the rows to expect; recorded on the first run
+    },
+    cache: { type: "redis", url: "redis://localhost:6379" },
+  },
+},
+```
+
+Each run makes its own databases on those servers and removes them afterwards. It never changes a database that a `url` names. After the first full run that passes, check the recorded file for existing bugs and commit it. From then on a full run that ends differently fails and lists the rows. If the new data is right, delete the file and run again. A run of only some cases compares nothing, and nothing is recorded when `CI` is set.
+
+Both files have a list of rows for each table, one row per line:
+
+```yaml
+users:
+  - { id: 1, email: ada@example.com, created_at: <now-1d> }
+  - { id: users#1, email: bob@example.com, created_at: <now> }
+orders:
+  - { id: orders#1, user_id: users#1, status: paid, expires_at: <now+1h> }
+```
+
+- `orders#1` is a generated ID. It stands for the same one wherever it is, also in other storages and inside text such as the Redis key `session:users#1`. IDs that the starting rows spell out stay as they are, so write those that requests use. Order and numbering do not matter when comparing.
+- `<now>`, `<now+1h>` and `<today>` are times relative to the run, with units `s`, `m`, `h` and `d`. `<now s>` and `<now ms>` are numbers since 1970.
+- `<any>` is any value but null. `ignore: ["users.password_hash", "*.etag", "audit_log"]` writes it for a column of one table or of all, and leaves out whole tables.
+- `\#` and `\<` keep text that only looks like a placeholder.
+
+`sdksmith test --trace-storage` runs one case at a time, and tells which one made each difference.
+
+| Type | The server gets | Notes |
+| --- | --- | --- |
+| `postgres` | `DATABASE_URL` | Needs `pg`. |
+| `mysql` | `DATABASE_URL` | Needs `mysql2`. MySQL 8 without TLS also needs `?allowPublicKeyRetrieval=true` in the `url`. |
+| `sqlite` | `DATABASE_URL`, as `file:<path>` | Needs Node 22.13 or Bun. |
+| `d1` | `D1_PERSIST_TO` | Takes `databaseId` from the Wrangler config. Start with `sh -c 'wrangler dev --port $PORT --persist-to "$D1_PERSIST_TO"'`. |
+| `mongodb` | `MONGODB_URI` | Needs `mongodb`. Rows may use Extended JSON, such as `{ $date: … }`. |
+| `dynamodb` | `AWS_ENDPOINT_URL_DYNAMODB`, a region and credentials | Needs DynamoDB Local without `-sharedDb`. `schemaPath` has the input of CreateTable, as JSON or YAML. |
+| `redis` | `REDIS_URL` | Takes an empty database from 1 to 15. Its tables are `string`, `hash`, `list`, `set`, `zset` and `stream`, with rows of `key`, `value` and `expires`. |
+
+`env` names another variable for the URL, or is a function from these variables to others. Two storages of one kind need it.
+
+`init` and `verify` replace a step, or extend it by calling `runDefault`. An error that either throws fails the run:
+
+```ts
+init: async ({ url, runDefault }) => { await runDefault(); await seedSearch(url); },
+verify: async ({ tables, runDefault }) => {
+  await runDefault();
+  if (tables.orders.some(({ total }) => total < 0)) throw new Error("an order has a negative total");
+},
+```
+
 ### Coming from Spectest
 
 This is Spectest 3 as part of sdksmith. Suites, `x-spectest` and cassettes work as they are.

@@ -1,6 +1,6 @@
 import { asRecord } from "../emit.js";
 import { findRedactProblem } from "../recordings/redact.js";
-import type { TestConfig } from "./types.js";
+import type { StorageConfig, StorageType, TestConfig } from "./types.js";
 
 type Check = [test: (value: unknown) => boolean, expected: string];
 
@@ -101,6 +101,8 @@ const checks: Record<keyof TestConfig, Check> = {
       value.every((rule) => isMatcher(asRecord(rule)?.match) && positive[0](asRecord(rule)?.rps)),
     "a list of { match, rps }",
   ],
+  storage: object,
+  traceStorage: flag,
 };
 
 const negativeChecks: Record<keyof NonNullable<TestConfig["negativeTests"]>, Check> = {
@@ -109,12 +111,58 @@ const negativeChecks: Record<keyof NonNullable<TestConfig["negativeTests"]>, Che
   excludeTags: texts,
 };
 
+const storageChecks: Record<keyof StorageConfig, Check> = {
+  type: oneOf("postgres", "mysql", "sqlite", "d1", "mongodb", "dynamodb", "redis"),
+  url: text,
+  databaseId: text,
+  schemaPath: text,
+  beforePath: text,
+  afterPath: text,
+  env: [(value) => text[0](value) || callable[0](value), "the name of a variable, or a function"],
+  ignore: texts,
+  init: callable,
+  verify: callable,
+};
+
+/** The options that only some types have. */
+const storageNeeds: Record<StorageType, { required: (keyof StorageConfig)[]; refused: (keyof StorageConfig)[] }> = {
+  postgres: { required: ["url"], refused: ["databaseId"] },
+  mysql: { required: ["url"], refused: ["databaseId"] },
+  sqlite: { required: [], refused: ["url", "databaseId"] },
+  d1: { required: ["databaseId"], refused: ["url"] },
+  mongodb: { required: ["url"], refused: ["databaseId", "schemaPath"] },
+  dynamodb: { required: ["url"], refused: ["databaseId"] },
+  redis: { required: ["url"], refused: ["databaseId", "schemaPath"] },
+};
+
+function checkStorage(value: unknown, label: string): void {
+  const config = asRecord(value);
+  if (!config) {
+    throw new Error(`${label} must be an object.`);
+  }
+  rejectUnknown(config, storageChecks, label);
+  if (config.type === undefined) {
+    throw new Error(`${label}.type must be ${storageChecks.type[1]}.`);
+  }
+  checkValues(config, storageChecks, label);
+  const type = config.type as StorageType;
+  const { required, refused } = storageNeeds[type];
+  const missing = required.find((key) => config[key] === undefined);
+  const extra = refused.find((key) => config[key] !== undefined);
+  if (missing || extra) {
+    throw new Error(missing ? `${label} needs ${missing} for ${type}.` : `${label}.${extra} is not for ${type}.`);
+  }
+}
+
 /** Checks the values of the options a run was given. */
 export function checkTestOptions(options: TestConfig, label = "options"): void {
   checkValues(options, checks, label);
   if (options.negativeTests) {
     rejectUnknown(options.negativeTests, negativeChecks, `${label}.negativeTests`);
     checkValues(options.negativeTests, negativeChecks, `${label}.negativeTests`);
+  }
+  for (const [name, storage] of Object.entries(options.storage ?? {})) {
+    checkStorage(storage, `${label}.storage.${name}`);
   }
   const problem = options.recordingRedact && findRedactProblem(options.recordingRedact);
   if (problem) {

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -26,6 +26,8 @@ beforeAll(async () => {
   if (result.status !== 0) {
     throw new Error(result.stdout.toString());
   }
+  // The command reads its version from beside dist, as in the package.
+  await copyFile("package.json", join(build, "package.json"));
   const compiled = (path: string) => import(join(build, "dist", path));
   const [testing, recordings] = await Promise.all([compiled("testing/server.js"), compiled("recordings/cassette.js")]);
   modules = {
@@ -110,6 +112,28 @@ describe("the server under test", () => {
     await start({ runningServer: "kill" });
     expect(await isListening(baseUrl)).toBe(false);
   });
+
+  it("gets its storage from a runner under Node, too", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "sdksmith-node-"));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const write = (name: string, contents: string) => writeFile(join(directory, name), contents);
+    await write("schema.sql", "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, raw BLOB, big INTEGER);");
+    await write("before.yaml", "t: [{ id: 1, name: ada, raw: \\x01, big: 9007199254740993 }]");
+    const main = { type: "sqlite", schemaPath: "schema.sql", beforePath: "before.yaml", afterPath: "after.yaml" };
+    const test = { baseUrl: await freeUrl(), startCmd: `node ${server}`, testDir: ".", storage: { main } };
+    await write("sdksmith.config.json", JSON.stringify({ test }));
+    await write("a.spectest.json", JSON.stringify([{ name: "a", endpoint: "/" }]));
+    const { CI: _ci, ...env } = process.env;
+    const args = [join(build, "dist/cli.js"), "test", "a.spectest.json"];
+    // A suite named on the command line is not a full run.
+    expect(spawnSync("node", args, { cwd: directory, env }).stderr.toString()).toContain("is not compared");
+    const { status, stderr } = spawnSync("node", args.slice(0, 2), { cwd: directory, env });
+
+    expect([status, stderr.toString()]).toEqual([0, expect.stringContaining("Recorded after.yaml")]);
+    expect(await readFile(join(directory, "after.yaml"), "utf8")).toContain(
+      '- { id: 1, name: ada, raw: \\x01, big: "9007199254740993" }',
+    );
+  }, 20_000);
 
   it("is not started when the build fails", async () => {
     const options = { baseUrl: await freeUrl(), startCmd: `node ${server}`, buildCmd: "node -e process.exit(3)" };

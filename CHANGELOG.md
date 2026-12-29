@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
+## 0.12.0
+
+### Added
+
+- `test.storage` gives the server under test temporary databases: PostgreSQL, MySQL, SQLite, D1, MongoDB, DynamoDB and Redis. Each starts from the rows of a YAML file, and a full run fails when its final data differs from another one, which is recorded on the first run. See [Stored data](README.md#stored-data).
+- `sdksmith test --trace-storage` tells which case made each difference.
+- New optional peer dependencies `pg`, `mysql2` and `mongodb`, each only for a storage of its type.
+
+### Fixed
+
+These mistakes in a test setup were ignored, and could end in a pass. They now fail the run:
+
+- A `setup` case that cannot run for want of an example, a hook or credentials. The cases after it do not run.
+- `buildCmd` without `startCmd`.
+- A `testDir` that does not exist.
+- A suite whose `setup`, `tests` or `teardown` is spelled with other capitals, such as `setUp`, or is not a list.
+
 ## 0.11.0
 
 Spectest is now part of sdksmith. See [Testing an API](README.md#testing-an-api), and its last section to move a Spectest project.

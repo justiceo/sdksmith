@@ -14,6 +14,7 @@ import { RateLimiter } from "./rate-limiter.js";
 import { addCookie, applyLink, generators, linkValue, resolvePlaceholders, setPath } from "./runtime-values.js";
 import { TestServer } from "./server.js";
 import { writeSnapshot } from "./snapshot.js";
+import { StorageSet } from "./storage/index.js";
 import type {
   LogCapture,
   OutgoingRequest,
@@ -28,7 +29,7 @@ import type {
 export interface TestReporter {
   onRunStart?(cases: { operationId: string; testName: string; suiteName: string }[]): void;
   onResult?(result: TestResult): void;
-  /** Building, starting and stopping the server. */
+  /** Preparing storage, and building and starting the server. */
   onProgress?(message: string): void;
 }
 
@@ -38,6 +39,8 @@ export interface RunOptions extends PlanOptions {
   /** Stops the run. Teardown cases still run. */
   signal?: AbortSignal;
   reporter?: TestReporter;
+  /** Whether these are all the cases of the project. Stored data is only compared then. Default: when all are selected. */
+  isFullRun?: boolean;
 }
 
 export type RunSummary = Record<TestStatus, number> & { total: number };
@@ -70,9 +73,15 @@ export async function runPlan(plan: Plan, options: RunOptions): Promise<TestRun>
 }
 
 function assertTarget(options: RunOptions): void {
-  const { fetch, baseUrl, startCmd, recording = "off", outboundThrottle = [] } = options;
+  const { fetch, baseUrl, startCmd, buildCmd, recording = "off", outboundThrottle = [], storage = {} } = options;
   if (!fetch && !baseUrl) {
     throw new Error("Nothing to test: set baseUrl, or pass fetch.");
+  }
+  if (buildCmd && !startCmd) {
+    throw new Error("buildCmd only runs before startCmd: set startCmd too.");
+  }
+  if (Object.keys(storage).length > 0 && (fetch || !startCmd)) {
+    throw new Error("storage is for a server that sdksmith starts: set startCmd, not fetch.");
   }
   if (recording === "off" && outboundThrottle.length === 0) {
     return;
@@ -98,6 +107,9 @@ class Run {
   private readonly state: TestState = { sessionCookie: null, completedCases: {} };
   private userAgent = "";
   private server?: TestServer;
+  private storage?: StorageSet;
+  /** The last case to start, when they run one at a time. */
+  private turn: Promise<unknown> = Promise.resolve();
 
   constructor(plan: Plan, options: RunOptions) {
     this.plan = plan;
@@ -116,20 +128,49 @@ class Run {
     }
     const cassette = await this.openCassette(version);
     const cases = randomize ? shuffled(this.plan.cases) : this.plan.cases;
-    const inPhase = (phase: TestPhase): PlannedCase[] => cases.filter((planned) => planned.phase === phase);
-    if (startCmd && !fetch && cases.some((planned) => !planned.skip)) {
-      this.server = new TestServer({
-        ...this.options,
-        baseUrl: this.baseUrl,
-        startCmd,
-        startupTimeout: this.options.serverStartupTimeout,
-        healthCheckInterval: this.options.serverHealthCheckInterval,
-        cassette,
-        onProgress: (message) => this.report((reporter) => reporter.onProgress?.(message)),
-      });
-      await this.server.start();
-    }
     let results: TestResult[] = [];
+    try {
+      if (startCmd && !fetch && cases.some((planned) => !planned.skip)) {
+        await this.startServer(startCmd, cassette);
+      }
+      results = await this.runCases(cases, cassette);
+      if (this.storage && !signal?.aborted) {
+        const isFullRun = this.options.isFullRun ?? this.plan.cases.length === this.plan.all.length;
+        this.diagnostics.push(...(await this.storage.verify({ results, isFullRun })));
+      }
+    } finally {
+      this.diagnostics.push(...((await this.storage?.close()) ?? []));
+    }
+    if (snapshotFile) {
+      await writeSnapshot(snapshotFile, results, recordingRedact);
+    }
+    return this.summarize(results);
+  }
+
+  private async startServer(startCmd: string, cassette?: HttpRecordingCassette): Promise<void> {
+    const { storage = {}, traceStorage = false, serverStartupTimeout, serverHealthCheckInterval } = this.options;
+    const onProgress = (message: string): void => this.report((reporter) => reporter.onProgress?.(message));
+    if (Object.keys(storage).length > 0) {
+      this.storage = new StorageSet({ storage, trace: traceStorage, onProgress });
+      await this.storage.open();
+    }
+    const server = new TestServer({
+      ...this.options,
+      baseUrl: this.baseUrl,
+      startCmd,
+      startupTimeout: serverStartupTimeout,
+      healthCheckInterval: serverHealthCheckInterval,
+      cassette,
+      env: this.storage?.env,
+      onProgress,
+    });
+    await server.start();
+    this.server = server;
+  }
+
+  private async runCases(cases: PlannedCase[], cassette?: HttpRecordingCassette): Promise<TestResult[]> {
+    const { signal } = this.options;
+    const inPhase = (phase: TestPhase): PlannedCase[] => cases.filter((planned) => planned.phase === phase);
     try {
       this.report((reporter) =>
         reporter.onRunStart?.(
@@ -137,20 +178,18 @@ class Run {
         ),
       );
       const setup = await this.runPhase(inPhase("setup"), signal);
-      const isReady = setup.every(({ status }) => status === "passed" || status === "skipped");
+      const isBlocked = this.plan.cases.some(({ phase, skip }) => phase === "setup" && skip && !skip.onPurpose);
+      const isReady = !isBlocked && setup.every(({ status }) => status === "passed" || status === "skipped");
       await this.runPhase(inPhase("main"), signal, isReady ? undefined : "setup did not pass");
       // An interrupted run still cleans up, but does not keep the user waiting.
       await this.runPhase(inPhase("teardown"), signal?.aborted ? AbortSignal.timeout(teardownTimeout) : undefined);
       const outcomes = await Promise.all(this.plan.cases.map(({ id }) => this.outcomes.get(id)!));
-      results = outcomes.flatMap((outcome) => outcome.results);
+      return outcomes.flatMap((outcome) => outcome.results);
     } finally {
+      // Before stored data is checked: the server may write until it has stopped.
       await this.server?.stop();
       await cassette?.save();
     }
-    if (snapshotFile) {
-      await writeSnapshot(snapshotFile, results, recordingRedact);
-    }
-    return this.summarize(results);
   }
 
   private async openCassette(version: string): Promise<HttpRecordingCassette | undefined> {
@@ -258,7 +297,21 @@ class Run {
     if (skipped) {
       return settle("skipped", `depends on ${skipped.id}, which was skipped`);
     }
-    return this.runAttempts(planned, signal);
+    return this.storage && this.options.traceStorage
+      ? this.runTraced(planned, this.storage, signal)
+      : this.runAttempts(planned, signal);
+  }
+
+  /** Runs a case when no other does, so that what changed in stored data is its work. */
+  private runTraced(planned: PlannedCase, storage: StorageSet, signal?: AbortSignal): Promise<Outcome> {
+    const outcome = this.turn.then(async () => {
+      const own = await this.runAttempts(planned, signal);
+      await storage.observe(planned.id);
+      return own;
+    });
+    // A failure is the caller's to handle; the next case still gets its turn.
+    this.turn = outcome.catch(() => undefined);
+    return outcome;
   }
 
   /** `repeat` runs one after the other; `bombard` adds simultaneous requests to each. */

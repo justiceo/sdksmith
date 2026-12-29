@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { configPath, loadConfigFile } from "../config-file.js";
 import type { ConversionDiagnostic } from "../diagnostics.js";
@@ -44,6 +45,7 @@ How to run them:
   --rps <number>                 Send at most this many requests per second.
   --timeout <ms>                 Fail a request after this long. Default: 60000.
   --randomize                    Shuffle the cases.
+  --trace-storage                Run one case at a time, to tell which one made each difference in stored data.
   --recording <mode>             Outbound requests of the started server: off (default), record or replay.
   --recording-file <file>        Default: .spectest/cassette.json.
   --fail-on-warning              Exit 1, before any request, when the plan has warnings or lacks examples or auth.
@@ -85,6 +87,7 @@ const flags = {
   rps: text,
   timeout: text,
   randomize: flag,
+  "trace-storage": flag,
   recording: text,
   "recording-file": text,
   "fail-on-warning": flag,
@@ -98,6 +101,21 @@ const flags = {
   help: { type: "boolean", short: "h" },
 } as const;
 
+const defaultTestDir = "test";
+
+/** The flags that leave some of the project's cases out. */
+const selectingFlags = [
+  "operation",
+  "include-tag",
+  "exclude-tag",
+  "only-mcp",
+  "exclude-internal",
+  "exclude-deprecated",
+  "tag",
+  "filter",
+  "happy",
+] as const;
+
 type Flags = ReturnType<typeof parseFlags>["values"];
 
 function parseFlags(argv: string[]) {
@@ -106,8 +124,10 @@ function parseFlags(argv: string[]) {
 
 interface Settings {
   options: PlanOptions;
-  /** Where to look for suites. */
-  testDir: string;
+  /** Where to look for suites, when that was said. */
+  testDir?: string;
+  /** Whether a flag names another folder than the project's, which may have only some of its suites. */
+  isOtherFolder: boolean;
   coverage?: CoverageOutput;
   failOnWarning: boolean;
 }
@@ -130,16 +150,18 @@ export async function runTestCommand(argv: string[]): Promise<void> {
   if (values.list && values["write-suites"] !== undefined) {
     throw new Error("Use either --list or --write-suites.");
   }
-  const { options, testDir, coverage, failOnWarning } = await resolveSettings(values);
+  const { options, testDir, isOtherFolder, coverage, failOnWarning } = await resolveSettings(values);
   const [suite] = positionals;
   if (options.document === undefined && (coverage || values["write-suites"] !== undefined)) {
     throw new Error("A coverage report and --write-suites need an OpenAPI document: set --input.");
   }
   if (suite !== undefined) {
     options.generateCases = false;
-    options.suiteFiles = [await resolveSuite(suite, testDir)];
+    options.suiteFiles = [await resolveSuite(suite, testDir ?? defaultTestDir)];
   } else if (values["write-suites"] === undefined) {
-    options.suiteFiles = await findSuites(testDir, options.filePattern);
+    // Only a folder that was asked for has to exist.
+    const hasSuites = testDir !== undefined || existsSync(defaultTestDir);
+    options.suiteFiles = hasSuites ? await findSuites(testDir ?? defaultTestDir, options.filePattern) : [];
   } else {
     options.generateCases = true;
     options.suiteFiles = [];
@@ -151,7 +173,7 @@ export async function runTestCommand(argv: string[]): Promise<void> {
     throw new Error(
       plan.all.length > 0
         ? `None of the ${plan.all.length} cases match.`
-        : `There is nothing to test: no suites in ${testDir}, and no cases from an OpenAPI document.`,
+        : `There is nothing to test: no suites in ${testDir ?? defaultTestDir}, and no cases from an OpenAPI document.`,
     );
   }
   if (values["write-suites"] !== undefined) {
@@ -170,10 +192,12 @@ export async function runTestCommand(argv: string[]): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  await execute(plan, options, coverage);
+  const isPartial = suite !== undefined || isOtherFolder || selectingFlags.some((name) => values[name] !== undefined);
+  const isFullRun = !isPartial && !plan.cases.some(({ test }) => test.focus);
+  await execute(plan, { ...options, isFullRun }, coverage);
 }
 
-async function execute(plan: Plan, options: PlanOptions, coverage?: CoverageOutput): Promise<void> {
+async function execute(plan: Plan, options: RunOptions, coverage?: CoverageOutput): Promise<void> {
   const controller = new AbortController();
   let exitCode = 0;
   const interrupt = (_signal: NodeJS.Signals, code: number) => {
@@ -231,6 +255,7 @@ async function resolveSettings(values: Flags): Promise<Settings> {
       rps: numberOf(values.rps),
       timeout: numberOf(values.timeout),
       randomize: values.randomize,
+      traceStorage: values["trace-storage"],
       recording: values.recording,
     }),
     "command line",
@@ -243,6 +268,19 @@ async function resolveSettings(values: Flags): Promise<Settings> {
     ...(values["negative-tests"] && { negativeTests: { ...base.negativeTests, enabled: true } }),
     snapshotFile: values.snapshot ?? fromFile(base.snapshotFile),
     recordingFile: values["recording-file"] ?? fromFile(base.recordingFile),
+    storage:
+      base.storage &&
+      Object.fromEntries(
+        Object.entries(base.storage).map(([name, storage]) => [
+          name,
+          {
+            ...storage,
+            schemaPath: fromFile(storage.schemaPath),
+            beforePath: fromFile(storage.beforePath),
+            afterPath: fromFile(storage.afterPath),
+          },
+        ]),
+      ),
     includeInternal: values["exclude-internal"] ? false : config.includeInternal,
     includeDeprecated: values["exclude-deprecated"] ? false : config.includeDeprecated,
     includeTags: values["include-tag"] ?? config.includeTags,
@@ -251,11 +289,14 @@ async function resolveSettings(values: Flags): Promise<Settings> {
     onlyMcp: values["only-mcp"] ?? config.onlyMcp,
     document: input === undefined ? undefined : await loadOpenApiDocument(input, { exclude }),
   };
+  const projectTestDir = fromFile(base.testDir);
   const file = values["coverage-report-file"] ?? fromFile(coverageReportFile);
   return {
     options,
     coverage: values["coverage-report"] || coverageReport || file !== undefined ? { file } : undefined,
-    testDir: values["test-dir"] ?? fromFile(base.testDir) ?? "test",
+    testDir: values["test-dir"] ?? projectTestDir,
+    isOtherFolder:
+      values["test-dir"] !== undefined && resolve(values["test-dir"]) !== resolve(projectTestDir ?? defaultTestDir),
     failOnWarning: values["fail-on-warning"] ?? config.failOnWarning ?? false,
   };
 }
