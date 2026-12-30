@@ -40,7 +40,8 @@ Which cases to run, with those they depend on:
   --happy                        Only cases that expect success.
 
 How to run them:
-  --negative-tests               Also send invalid requests, and expect the documented 4xx response.
+  --negative-tests               Also send invalid requests, and expect the documented 4xx response, and requests
+                                 without valid credentials, and expect 401 or 403.
   --synthesize-examples          Make up the example values the document leaves out.
   --rps <number>                 Send at most this many requests per second.
   --timeout <ms>                 Fail a request after this long. Default: 60000.

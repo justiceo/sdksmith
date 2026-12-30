@@ -61,6 +61,7 @@ Options:
   --include-client            Emit a typed fetch-based client SDK (api/client.ts).
   --include-server            Emit a typed server stub with handler registration and test helpers (api/server.ts).
   --no-server-examples        With --include-server: leave out the per-operation examples (and so inject() and mock).
+  --include-server-auth       Emit verifiers for API keys, basic, cookies and JWTs (api/server-auth.ts; implies the server).
   --include-mcp               Emit an MCP server exposing each operation as a tool (api/mcp.ts; implies the client).
   --include-mcp-worker        Also emit a Cloudflare Workers entry point for the MCP server (api/mcp-worker.ts).
   --include-mcp-oauth         Emit an OAuth authorization server for MCP clients (api/mcp-oauth.ts).
@@ -194,6 +195,9 @@ function parseArgs(argv: string[]): ParsedCli {
         break;
       case "--include-mcp-worker":
         convert.includeMcpWorker = true;
+        break;
+      case "--include-server-auth":
+        convert.includeServerAuth = true;
         break;
       case "--include-mcp-oauth":
         convert.includeMcpOauth = true;

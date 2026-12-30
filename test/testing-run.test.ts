@@ -4,6 +4,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { loadOpenApiDocument } from "../src/loader.js";
 import { type RunOptions, runTests, type TestCase, type TestRun } from "../src/testing/index.js";
 import { generated } from "./generated.js";
 import { close, listen } from "./ports.js";
@@ -558,5 +559,148 @@ describe("a run", () => {
       ["/pets/mine", "covered-by-suite"],
       ["/other", "uncovered"],
     ]);
+  });
+});
+
+describe("auth cases", () => {
+  const login = { token: { type: "http", scheme: "bearer" }, key: { type: "apiKey", in: "header", name: "X-Key" } };
+  const negativeTests = { enabled: true };
+
+  it("pass on a generated server that enforces its document, and fail on one that does not", async () => {
+    const api = await generated(await loadOpenApiDocument("test/fixtures/secured/openapi.yaml"), {
+      includeServer: true,
+    });
+    const tokens: Record<string, string[]> = { all: ["items.read", "items.write"], none: [] };
+    const { accept, reject, skip } = api;
+    const security = {
+      bearer: ({ credential = "" }) =>
+        credential ? (tokens[credential] ? accept({}, tokens[credential]) : reject(401)) : skip(),
+      session: ({ credential = "" }) => (credential ? reject(401) : skip()),
+      signature: ({ credential = "" }) => (credential === "signed" ? accept({}) : reject(401)),
+    };
+    const bearer = (token: string) => () => ({ headers: { authorization: `Bearer ${token}` } });
+    const options = {
+      input: "test/fixtures/secured/openapi.yaml",
+      synthesizeExamples: true,
+      negativeTests,
+      auth: {
+        bearer: { valid: bearer("all"), insufficientScope: bearer("none") },
+        signature: () => ({ headers: { "x-signature": "signed" } }),
+      },
+    };
+    const refusals = async (serverOptions: object) => {
+      const target = api.createServer({ mock: true, ...serverOptions });
+      const { results } = await runTests({ ...options, fetch: (request) => target.fetch(request) });
+      return results
+        .filter(({ operationId }) => operationId.includes("__negative-auth-"))
+        .map(({ operationId, status }) => `${operationId.replace("+__negative-auth", "")} ${status}`);
+    };
+    const expected = [
+      "itemGet-missing",
+      "itemGet-invalid-bearer",
+      "itemGet-scope-bearer",
+      "itemGet-invalid-session",
+      "itemCreate-missing",
+      "itemCreate-invalid-bearer",
+      "itemCreate-scope-bearer",
+      "paymentHook-missing",
+      "paymentHook-invalid-signature",
+    ];
+
+    expect(await refusals({ security })).toEqual(expected.map((id) => `${id} passed`));
+    expect(await refusals({ security: false })).toEqual(expected.map((id) => `${id} failed`));
+  });
+
+  it("send nothing that carries a credential, and run no hook of the valid case", async () => {
+    const operation = {
+      security: [{ token: [] }, { key: [] }],
+      parameters: [
+        { name: "x-key", in: "header", schema: { type: "string" }, example: "declared" },
+        { name: "x-trace", in: "header", schema: { type: "string" }, example: "t" },
+      ],
+      "x-spectest": { beforeSend: "sign", postTest: "read", phase: "setup" },
+      responses: { "200": { description: "" } },
+    };
+    const sign = {
+      beforeSend: ({ headers }: { headers: Record<string, string> }) => {
+        headers["x-key"] = "s";
+      },
+    };
+    const read = {
+      postTest: ({ status }: { status: number }) => {
+        if (status !== 200) {
+          throw new Error("refused");
+        }
+      },
+    };
+    const { results, received } = await run(
+      {
+        document: document(operation, { securitySchemes: login }),
+        auth: { token: () => ({ headers: { authorization: "Bearer good" } }) },
+        hooks: { sign, read },
+        negativeTests,
+      },
+      ({ headers }) => new Response(null, { status: headers.get("authorization") === "Bearer good" ? 200 : 401 }),
+    );
+    const sent = received.map(({ headers }) => ["authorization", "x-key", "x-trace"].map((name) => headers.get(name)));
+
+    expect(results.map(({ status }) => status)).toEqual(["passed", "passed", "passed", "passed"]);
+    expect(sent[0]).toEqual(["Bearer good", "s", "t"]);
+    expect(sent.slice(1).sort()).toEqual(
+      [
+        [null, null, "t"],
+        ["Bearer invalid", null, "t"],
+        [null, "invalid", "t"],
+      ].sort(),
+    );
+  });
+
+  it("follow the links of the valid case, and expect the documented refusal", async () => {
+    const security = [{ token: [] }];
+    const refused = {
+      description: "",
+      content: {
+        "application/json": {
+          schema: { type: "object", required: ["error"], properties: { error: { type: "string" } } },
+        },
+      },
+    };
+    const links = { get: { operationId: "get", parameters: { id: "$response.body#/id" } } };
+    const parameters = [{ name: "id", in: "path", required: true, schema: { type: "string" } }];
+    const api = {
+      openapi: "3.1.0",
+      info: { title: "Shop", version: "1" },
+      paths: {
+        "/a": { post: { operationId: "create", responses: { "201": { description: "", links } } } },
+        "/a/{id}": {
+          get: { operationId: "get", security, parameters, responses: { "200": { description: "" }, "4XX": refused } },
+        },
+      },
+      components: { securitySchemes: login },
+    };
+    const auth = { token: () => ({ headers: { authorization: "Bearer good" } }) };
+    const respond = (body: object) => (request: Received) =>
+      request.method === "POST"
+        ? Response.json({ id: "7" }, { status: 201 })
+        : request.headers.get("authorization") === "Bearer good"
+          ? new Response(null, { status: 200 })
+          : Response.json(body, { status: 401 });
+
+    const good = await run({ document: api, auth, negativeTests }, respond({ error: "no" }));
+    expect(good.passed).toBe(true);
+    expect(good.received.map(({ url }) => url)).toEqual(["/a", "/a/7", "/a/7", "/a/7"]);
+    const bad = await run({ document: api, auth, negativeTests }, respond({ message: "no" }));
+    expect(bad.summary).toMatchObject({ passed: 2, failed: 2 });
+  });
+
+  it("do not make a run pass in which nothing else could run", async () => {
+    const operation = { security: [{ token: [] }], responses: { "200": { description: "" } } };
+    const result = await run(
+      { document: document(operation, { securitySchemes: login }), negativeTests },
+      () => new Response(null, { status: 401 }),
+    );
+    expect(result.summary).toMatchObject({ passed: 2, skipped: 1 });
+    expect(result.passed).toBe(false);
+    expect(result.diagnostics.map(({ code }) => code)).toContain("testing.nothingRan");
   });
 });

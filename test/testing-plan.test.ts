@@ -233,6 +233,89 @@ describe("negative cases", () => {
   });
 });
 
+describe("auth cases", () => {
+  const securitySchemes = {
+    token: { type: "http", scheme: "bearer" },
+    login: { type: "http", scheme: "basic" },
+    key: { type: "apiKey", in: "query", name: "api_key" },
+    cert: { type: "mutualTLS" },
+  };
+  const credentials = () => ({ headers: { authorization: "Bearer good" } });
+
+  async function authCases(operation: Record<string, unknown>, options: RunOptions = {}) {
+    const get = { operationId: "a", responses: ok, ...operation };
+    const { negativeTests, ...rest } = options;
+    const { ids } = await plan({
+      document: document({ "/a": { get } }, { components: { securitySchemes } }),
+      auth: { token: credentials, login: credentials, key: credentials },
+      negativeTests: { enabled: true, ...negativeTests },
+      ...rest,
+    });
+    return ids.filter((id) => id.includes("__negative-auth-")).map((id) => id.replace(/.*__negative-auth-/, ""));
+  }
+
+  it("send no credentials, and invalid ones for each alternative", async () => {
+    const security = [{ token: ["read"] }, { token: ["admin"] }, { login: [], key: [] }];
+    expect(await authCases({ security })).toEqual(["missing", "invalid-token", "invalid-login-key"]);
+  });
+
+  it("do not need valid credentials", async () => {
+    expect(await authCases({ security: [{ token: [] }] }, { auth: {} })).toEqual(["missing", "invalid-token"]);
+  });
+
+  it("are not made where anyone is let in, nor where they are turned off", async () => {
+    const security = [{ token: [] }];
+    expect(await authCases({})).toEqual([]);
+    expect(await authCases({ security: [{ token: [] }, {}] })).toEqual([]);
+    expect(await authCases({ security, "x-spectest": { security: "none" } })).toEqual([]);
+    expect(await authCases({ security, "x-spectest": { negative: { enabled: false } } })).toEqual([]);
+    expect(await authCases({ security, tags: ["real-backend"] })).toEqual([]);
+    expect(await authCases({ security }, { negativeTests: { auth: false } })).toEqual([]);
+    expect(await authCases({ security }, { negativeTests: { enabled: false } })).toEqual([]);
+  });
+
+  it("leave out made-up credentials for a scheme that has none, unless a hook gives them", async () => {
+    const security = [{ cert: [] }];
+    expect(await authCases({ security }, { auth: {} })).toEqual(["missing"]);
+    const auth = { cert: { valid: credentials, invalid: credentials } };
+    expect(await authCases({ security }, { auth })).toEqual(["missing", "invalid-cert"]);
+  });
+
+  it("lack a scope when a hook has such credentials, and no alternative accepts them", async () => {
+    const auth = { token: { valid: credentials, insufficientScope: credentials } };
+    const scoped = async (security: unknown[]) =>
+      (await authCases({ security }, { auth })).filter((id) => id.startsWith("scope"));
+    expect(await scoped([{ token: ["read"] }, { token: ["admin"] }])).toEqual(["scope-token"]);
+    expect(await scoped([{ token: [] }])).toEqual([]);
+    expect(await scoped([{ token: ["read"] }, { token: [] }])).toEqual([]);
+    expect(await scoped([{ token: ["read"], key: [] }])).toEqual([]);
+  });
+
+  it("never stand in for the documented response to invalid input", async () => {
+    const parameters = [{ name: "q", in: "query", schema: { type: "integer" }, example: 1 }];
+    const responses = { ...ok, "401": { description: "" }, "422": { description: "" } };
+    const { tests } = await runTests({
+      document: document(
+        { "/a": { get: { operationId: "a", parameters, responses, security: [{ token: [] }] } } },
+        { components: { securitySchemes } },
+      ),
+      auth: { token: credentials },
+      negativeTests: { enabled: true },
+      fetch: (request) => {
+        const isKnown = request.headers.get("authorization") === "Bearer good";
+        const isValid = request.url.endsWith("q=1");
+        return new Response(null, { status: isKnown ? (isValid ? 200 : 422) : 401 });
+      },
+    }).then(({ results }) => ({ tests: results.map(({ operationId, status }) => [operationId, status]) }));
+    expect(tests).toEqual([
+      ["a", "passed"],
+      ["a+__negative-auth-missing", "passed"],
+      ["a+__negative-auth-invalid-token", "passed"],
+      ["a+__negative-q-type", "passed"],
+    ]);
+  });
+});
+
 describe("dependencies", () => {
   const input = fixture("links");
 

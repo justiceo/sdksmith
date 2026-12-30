@@ -109,6 +109,7 @@ const negativeChecks: Record<keyof NonNullable<TestConfig["negativeTests"]>, Che
   enabled: flag,
   maxCasesPerOperation: count,
   excludeTags: texts,
+  auth: flag,
 };
 
 const storageChecks: Record<keyof StorageConfig, Check> = {

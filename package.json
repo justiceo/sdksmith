@@ -1,6 +1,6 @@
 {
   "name": "sdksmith",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Convert OpenAPI 3.x documents to Zod 4 validators, clients and servers, and test APIs against them.",
   "license": "MIT",
   "author": "Justice O.",

@@ -189,6 +189,11 @@ export interface NegativeTestsConfig {
   maxCasesPerOperation?: number;
   /** Operations with any of these tags never get negative cases. Default `["real-backend"]`. */
   excludeTags?: string[];
+  /**
+   * Also send each operation that requires credentials without them, with made-up ones, and with those of the
+   * `insufficientScope` variant of an auth hook, if there is one. Default true.
+   */
+  auth?: boolean;
 }
 
 /** Caps the requests the server under test makes to a backend. The first rule that matches a URL applies. */
@@ -293,7 +298,10 @@ export interface TestConfig extends RecordingBehaviorOptions {
   /** Where to write what each case sent and received, as JSON. `filter: "failures"` reads it. */
   snapshotFile?: string;
   userAgent?: string;
-  /** Credentials by security scheme: a hook, or a hook for each variant (`valid` is the default one). */
+  /**
+   * Credentials by security scheme: a hook, or a hook for each variant. `valid` is the default one. Negative tests use
+   * `invalid` in place of made-up credentials, and `insufficientScope` for valid ones without the scopes.
+   */
   auth?: Record<string, AuthHook | Record<string, AuthHook>>;
   /** Hooks for cases and `x-spectest` to name. */
   hooks?: Record<string, TestHooks>;

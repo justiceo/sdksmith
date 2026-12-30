@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, spyOn } from "bun:test";
 import { execFile } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { convertOpenApiToZod } from "../src/index.js";
 import { loadOpenApiDocument } from "../src/loader.js";
+import { generated } from "./generated.js";
 
 const execFileAsync = promisify(execFile);
 const generatedDir = join(process.cwd(), `.generated-security-${process.pid}`);
@@ -24,6 +25,7 @@ interface VerifierArgs {
 type Input = Record<string, unknown>;
 interface HandlerContext {
   auth: Record<string, { provider?: string } | undefined>;
+  principal?: unknown;
   operation?: { operationId: string };
   reply(status: number, body?: unknown, headers?: Record<string, string>): unknown;
 }
@@ -34,9 +36,11 @@ interface Module {
   createServer(options?: Record<string, unknown>): {
     fetch(request: Request): Promise<Response>;
     handle(request: unknown): Promise<Result>;
+    inject(name: string, overrides?: Record<string, unknown>): Promise<Result>;
+    route: Record<string, (handler: () => unknown) => void>;
   };
   accept(principal: unknown, scopes?: string[]): unknown;
-  reject(status?: number, body?: unknown): unknown;
+  reject(status?: number, body?: unknown, headers?: Record<string, string>): unknown;
   skip(): unknown;
 }
 
@@ -124,6 +128,11 @@ describe("generated server security", () => {
     expect(() => mod.createServer({ handlers: handlers() })).toThrow(/no security verifier/);
   });
 
+  it("enforces nothing with security: false, for a server behind something that authenticates", async () => {
+    const target = mod.createServer({ context: () => ({ tenant: "t1" }), security: false, handlers: handlers() });
+    expect(await call(target, "/items/it_1")).toMatchObject({ status: 200, body: { id: "it_1", name: "{}" } });
+  });
+
   it("serves public operations without credentials", async () => {
     expect(await call(server(), "/health")).toMatchObject({ status: 200, body: { ok: true } });
   });
@@ -162,6 +171,80 @@ describe("generated server security", () => {
     expect(result.body).toMatchObject({ code: "forbidden", message: "Missing scope items.write." });
   });
 
+  it("says in the challenge what is wrong with a bearer token", async () => {
+    const challenge = async (authorization: string, path = "/items/it_1", method = "GET") => {
+      const { headers, status } = await call(server(), path, { method, headers: { authorization } });
+      return [status, headers.get("www-authenticate")];
+    };
+    expect(await challenge("Bearer stolen")).toEqual([401, 'Bearer error="invalid_token"']);
+    expect(await challenge("Bearer reader", "/items", "POST")).toEqual([
+      403,
+      'Bearer error="insufficient_scope", scope="items.write"',
+    ]);
+    // Neither a cookie nor an API key has a challenge of its own; the operation's other schemes do.
+    const stale = await call(server(), "/items/it_1", { headers: { cookie: "sid=stale" } });
+    expect([stale.status, stale.headers.get("www-authenticate")]).toEqual([401, "Bearer"]);
+    const unsigned = await call(server(), "/hooks/payments", { method: "POST" });
+    expect([unsigned.status, unsigned.headers.get("www-authenticate")]).toEqual([401, null]);
+  });
+
+  it("leaves the headers a verifier rejects with, and other statuses, alone", async () => {
+    const rejecting = (...args: [number, unknown?, Record<string, string>?]) =>
+      call(server({ security: { ...security(), bearer: () => mod.reject(...args) } }), "/items/it_1", {
+        headers: { authorization: "Bearer x" },
+      });
+    const own = await rejecting(401, { own: true }, { "WWW-Authenticate": 'Bearer realm="mine"', "X-Reason": "old" });
+    expect(own.headers.get("www-authenticate")).toBe('Bearer realm="mine"');
+    expect(own.headers.get("x-reason")).toBe("old");
+    expect(own.body).toEqual({ own: true });
+    expect((await rejecting(401, { own: true })).headers.get("www-authenticate")).toBe('Bearer error="invalid_token"');
+    expect((await rejecting(429)).headers.get("www-authenticate")).toBeNull();
+  });
+
+  it("challenges for basic credentials with the realm they need, and leaves out scopes a header can't carry", async () => {
+    const operation = (requirement: object) => ({ security: [requirement], responses: { "204": { description: "" } } });
+    const api = await generated(
+      {
+        openapi: "3.1.0",
+        info: { title: "t", version: "1" },
+        paths: {
+          "/basic": { get: { operationId: "a", ...operation({ login: [] }) } },
+          "/oauth": { get: { operationId: "b", ...operation({ oauth: ["read", 'é"'] }) } },
+        },
+        components: {
+          securitySchemes: { login: { type: "http", scheme: "basic" }, oauth: { type: "http", scheme: "bearer" } },
+        },
+      },
+      { includeServer: true },
+    );
+    const target = api.createServer({
+      security: { login: () => api.reject(401), oauth: () => api.accept({}) },
+      handlers: { a: () => undefined, b: () => undefined },
+    });
+    const challenge = async (path: string) => (await call(target, path)).headers.get("www-authenticate");
+    expect(await challenge("/basic")).toBe('Basic realm="api"');
+    expect(await challenge("/oauth")).toBe('Bearer error="insufficient_scope", scope="read"');
+  });
+
+  it("warns once when a secured operation is served with nothing to enforce it", () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    onTestFinished(() => {
+      warn.mockRestore();
+    });
+    const register = (options?: Record<string, unknown>, names = ["health", "feedGet", "itemGet", "itemCreate"]) => {
+      warn.mockClear();
+      const { route } = mod.createServer(options);
+      for (const name of names) {
+        route[name]!(() => undefined);
+      }
+      return warn.mock.calls.map(([message]) => String(message).split(",")[0]);
+    };
+    expect(register()).toEqual(["createServer: itemGet declares security"]);
+    expect(register({}, ["health", "feedGet"])).toEqual([]);
+    expect(register({ security: false })).toEqual([]);
+    expect(register({ security: security() })).toEqual([]);
+  });
+
   it("tries the next alternative when an accepted credential lacks the first one's scopes", async () => {
     const result = await call(server(), "/items", {
       method: "POST",
@@ -177,6 +260,82 @@ describe("generated server security", () => {
       status: 200,
       body: { id: "it_1", name: JSON.stringify({ session: { userId: "u-t1" } }) },
     });
+  });
+
+  it("gives handlers and hooks the principal of whichever scheme accepted the request", async () => {
+    const seen: unknown[] = [];
+    const target = server({
+      handlers: handlers({
+        health: (_input: Input, ctx: HandlerContext) => ({ ok: ctx.principal === undefined }),
+        itemGet: (input: Input, ctx: HandlerContext) => ({ id: input.itemId, name: JSON.stringify(ctx.principal) }),
+        feedGet: (_input: Input, ctx: HandlerContext) => ({ personal: ctx.principal !== undefined }),
+      }),
+      onResponse: (_result: Result, context: { principal?: unknown }) => {
+        seen.push(context.principal);
+      },
+    });
+    const item = async (headers: Record<string, string>) => (await call(target, "/items/it_1", { headers })).body;
+
+    expect(await item({ authorization: "Bearer reader" })).toMatchObject({ name: '{"token":"reader"}' });
+    expect(await item({ cookie: "sid=good" })).toMatchObject({ name: '{"userId":"u-t1"}' });
+    expect((await call(target, "/feed")).body).toEqual({ personal: false });
+    expect((await call(target, "/feed", { headers: { cookie: "sid=good" } })).body).toEqual({ personal: true });
+    expect((await call(target, "/health")).body).toEqual({ ok: true });
+    expect((await call(target, "/items/it_1")).status).toBe(401);
+    expect(seen).toEqual([
+      { token: "reader" },
+      { userId: "u-t1" },
+      undefined,
+      { userId: "u-t1" },
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("gives the first scheme's principal where one requirement combines schemes", async () => {
+    const api = await generated(
+      {
+        openapi: "3.1.0",
+        info: { title: "t", version: "1" },
+        paths: {
+          "/a": {
+            get: {
+              operationId: "a",
+              security: [{ key: [], login: [] }],
+              responses: { "204": { description: "" } },
+            },
+          },
+        },
+        components: {
+          securitySchemes: {
+            login: { type: "http", scheme: "basic" },
+            key: { type: "apiKey", in: "header", name: "X-Key" },
+          },
+        },
+      },
+      { includeServer: true },
+    );
+    const seen: unknown[] = [];
+    const target = api.createServer({
+      security: { login: () => api.accept("user"), key: () => api.accept("service") },
+      handlers: {
+        a: (_input: Input, { principal, auth }: HandlerContext) => {
+          seen.push(principal, auth);
+        },
+      },
+    });
+
+    expect((await call(target, "/a")).status).toBe(204);
+    expect(seen).toEqual(["service", { key: "service", login: "user" }]);
+  });
+
+  it("carries credentials through inject()", async () => {
+    const status = async (overrides?: Record<string, unknown>) => (await server().inject("itemGet", overrides)).status;
+
+    expect(await status()).toBe(401);
+    expect(await status({ headers: { authorization: "Bearer reader" } })).toBe(200);
+    expect(await status({ cookies: { sid: "good" } })).toBe(200);
+    expect(await status({ cookies: { sid: "bad" } })).toBe(401);
   });
 
   it("makes auth optional with an empty alternative, even one listed first", async () => {
@@ -435,7 +594,34 @@ const handlers: ServerHandlers<App, typeof security> = {
   oauthToken: ({ grant_type }) => ({ access_token: grant_type }),
 };
 
-createServer({ context: () => ({ db: { session: () => undefined } }) as App, security, handlers });
+const server = createServer({ context: () => ({ db: { session: () => undefined } }) as App, security, handlers });
+void server.inject("itemGet", { headers: { authorization: "Bearer x" }, cookies: { sid: "s" } });
+// @ts-expect-error declared parts keep their types
+void server.inject("itemGet", { params: { itemId: 5 } });
+
+const principals: Partial<ServerHandlers<App, typeof security>> = {
+  health: (_input, { principal }) => {
+    const nobody: undefined = principal;
+    void nobody;
+    return { ok: true };
+  },
+  itemGet: ({ itemId }, { principal }) => ({ id: itemId, name: "token" in principal ? principal.token : principal.userId }),
+  itemCreate: ({ name }, { principal, reply }) => reply(201, { id: principal.token, name }),
+  feedGet: (_input, { principal }) => {
+    const userId: string | undefined = principal?.userId;
+    return { personal: userId !== undefined };
+  },
+  // @ts-expect-error the principal has no such field
+  paymentHook: (_input, { principal, reply }) => reply(204, undefined, { "x-who": principal.nope }),
+};
+void principals;
+const untyped: Partial<ServerHandlers<App>> = {
+  // @ts-expect-error a principal is unknown without the types of the verifiers
+  itemCreate: ({ name }, { principal, reply }) => reply(201, { id: principal.token, name }),
+  // @ts-expect-error and so is each scheme's
+  itemGet: ({ itemId }, { auth }) => ({ id: itemId, name: "bearer" in auth ? auth.bearer.token : "" }),
+};
+void untyped;
 
 // @ts-expect-error every operation needs a handler
 const missing: ServerHandlers<App, typeof security> = { health: () => ({ ok: true }) };

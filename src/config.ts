@@ -61,6 +61,7 @@ const configKeys: Record<keyof SdksmithConfig, true> = {
   includeServer: true,
   includeServerExamples: true,
   includeMcp: true,
+  includeServerAuth: true,
   includeMcpWorker: true,
   includeMcpOauth: true,
   clientValidation: true,

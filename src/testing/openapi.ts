@@ -5,7 +5,7 @@ import { schemaExample } from "../examples.js";
 import { pointerTo } from "../json.js";
 import { readExtension } from "./extension.js";
 import { type Mutation, mutateBody, mutateParameter } from "./mutations.js";
-import { type ApiDocument, type ApiOperation, dereference, type Found } from "./operations.js";
+import { type ApiDocument, type ApiOperation, dereference, type Found, slug } from "./operations.js";
 import { hasPlaceholder, isSupportedLinkValue, resolvePlaceholders } from "./runtime-values.js";
 import { SchemaValidator } from "./schema.js";
 import { type SerializedParameters, serializeParameter, withQuery } from "./serialize.js";
@@ -30,6 +30,25 @@ interface Variant {
   key?: string;
   /** Replaces the example body, or the value of one parameter. */
   mutation?: Mutation & { parameter?: ObjectMap };
+  /** Replaces the credentials. */
+  fault?: AuthFault;
+}
+
+/** Credentials that the server must refuse. */
+interface AuthFault {
+  key: string;
+  status: 401 | 403;
+  /** The variants of the auth hooks to use, by scheme. */
+  auth?: Record<string, string>;
+  /** Made-up credentials. */
+  parameters?: CredentialParameter[];
+}
+
+/** Where a security scheme's credential goes, and one that no server accepts. */
+interface CredentialParameter {
+  in: string;
+  name: string;
+  invalid: string;
 }
 
 type Extension = ReturnType<typeof readExtension>;
@@ -46,6 +65,7 @@ export class CaseBuilder {
   readonly validator: SchemaValidator;
   private readonly root: ObjectMap;
   private readonly operations: ApiOperation[];
+  private readonly securitySchemes: ObjectMap;
   private readonly config: TestConfig;
   private readonly diagnostics: ConversionDiagnostic[];
   private readonly links: DocumentLink[];
@@ -54,6 +74,7 @@ export class CaseBuilder {
   constructor(document: ApiDocument, config: TestConfig, diagnostics: ConversionDiagnostic[]) {
     this.root = document.root;
     this.operations = document.operations;
+    this.securitySchemes = document.securitySchemes;
     this.config = config;
     this.diagnostics = diagnostics;
     this.validator = new SchemaValidator(getSchemas(document.root), openApiDialect(document.root.openapi));
@@ -71,21 +92,23 @@ export class CaseBuilder {
   }
 
   private build(operation: ApiOperation, base: Extension, variant: Variant): GeneratedCase {
-    const { key, mutation } = variant;
+    const { key, mutation, fault } = variant;
+    const broken = mutation ?? fault;
     const { summary, operationId } = operation.operation;
-    const suffix = mutation ? `${negativePrefix}${mutation.key}` : key;
+    const suffix = broken ? `${negativePrefix}${broken.key}` : key;
     const title = String(summary || operationId || `${operation.method} ${operation.path}`);
     const extension = { ...base, ...this.exampleExtension(operation, key), ...(mutation && { status: base.status }) };
     const test: GeneratedCase["test"] = {
       name: suffix === undefined ? title : `${title} — ${suffix}`,
       operationId: suffix === undefined ? operation.id : `${operation.id}+${suffix}`,
       endpoint: operation.path,
-      tags: [...new Set([...operation.tags, "openapi", ...(extension.tags ?? []), ...(mutation ? ["negative"] : [])])],
+      tags: [...new Set([...operation.tags, "openapi", ...(extension.tags ?? []), ...(broken ? ["negative"] : [])])],
     };
-    if (extension.phase) {
+    // A setup case that fails stops the run, and nothing depends on a refusal.
+    if (extension.phase && !(fault && extension.phase === "setup")) {
       test.phase = extension.phase;
     }
-    const result: GeneratedCase = { test, operation, negative: mutation !== undefined };
+    const result: GeneratedCase = { test, operation, negative: broken !== undefined };
     if (extension.skip) {
       return { ...result, test: { ...test, skip: true, skipReason: extension.skipReason ?? "skipped via x-spectest" } };
     }
@@ -97,11 +120,15 @@ export class CaseBuilder {
     test: GeneratedCase["test"],
     operation: ApiOperation,
     extension: Extension,
-    { key, mutation }: Variant,
+    { key, mutation, fault }: Variant,
   ): Partial<Pick<GeneratedCase, "test" | "documented" | "problem">> {
     const links: TestLink[] = [];
     const request: SerializedParameters = { path: operation.path, query: [], headers: {}, cookies: [] };
+    const credentials = fault ? this.credentialParameters(operation) : [];
     for (const parameter of operation.parameters) {
+      if (credentials.some((item) => isSameParameter(item, parameter))) {
+        continue;
+      }
       const isMutated = mutation?.parameter === parameter;
       const { value, problem } = isMutated
         ? { value: mutation.value }
@@ -110,6 +137,9 @@ export class CaseBuilder {
       if (unusable) {
         return { problem: unusable };
       }
+    }
+    for (const { invalid, ...parameter } of fault?.parameters ?? []) {
+      serializeParameter(parameter, invalid, request);
     }
     const missing = [...request.path.matchAll(/\{([^}]+)\}/g)].find(
       ([, name]) => !links.some((link) => link.in === "path" && link.name === name),
@@ -129,7 +159,9 @@ export class CaseBuilder {
     if (body !== undefined && bodyMedia && bodyMedia.type !== "application/json") {
       request.headers["Content-Type"] = bodyMedia.type;
     }
-    const expectation = this.expectation(operation, extension.status, key);
+    const expectation = fault
+      ? { value: this.refusal(operation, fault.status) }
+      : this.expectation(operation, extension.status, key);
     if (!expectation.value) {
       return { problem: expectation.problem };
     }
@@ -138,8 +170,12 @@ export class CaseBuilder {
       request.headers.Accept ??= "application/json";
     }
     const dependsOn = [...new Set([...(extension.dependsOn ?? []), ...links.map((link) => link.from)])];
-    const { generate, beforeSend, postTest, captureFromLogs } = extension;
-    const { value: auth, problem: authProblem } = this.authOf(operation, extension.security);
+    // The hooks are written for a request that is accepted: one might add credentials, or read the result.
+    const { beforeSend, postTest, captureFromLogs } = fault ? {} : extension;
+    const { generate } = extension;
+    const { value: auth, problem: authProblem } = fault
+      ? { value: fault.auth }
+      : this.authOf(operation, extension.security);
     const { value: prefix = "", problem: prefixProblem } = this.serverPrefix(operation);
     if (authProblem || prefixProblem) {
       return { problem: authProblem ?? prefixProblem };
@@ -334,15 +370,29 @@ export class CaseBuilder {
     return { value: { documented, response } };
   }
 
+  /** The documented response to refused credentials. A document that has none still requires credentials. */
+  private refusal(operation: ApiOperation, status: number): { documented: ObjectMap; response: ExpectedResponse } {
+    const { value } = this.expectation(operation, status, undefined);
+    // One example cannot tell what each kind of refusal says.
+    const { json: _json, ...response } = value?.response ?? { status };
+    return { documented: value?.documented ?? {}, response };
+  }
+
+  /** The alternatives of an operation. An empty one allows anonymous access. */
+  private requirementsOf(operation: ApiOperation): ObjectMap[] {
+    const requirements = operation.operation.security ?? this.root.security;
+    return Array.isArray(requirements) ? requirements.map((requirement) => asRecord(requirement) ?? {}) : [];
+  }
+
   /** The auth hooks a request needs: those of the first security requirement that has them all. */
   private authOf(operation: ApiOperation, security: string | undefined): Found<Record<string, string>> {
-    const requirements = operation.operation.security ?? this.root.security;
-    if (security === "none" || !Array.isArray(requirements) || requirements.length === 0) {
+    const requirements = this.requirementsOf(operation);
+    if (security === "none" || requirements.length === 0) {
       return {};
     }
     const variant = security ?? "valid";
     for (const requirement of requirements) {
-      const schemes = Object.keys(asRecord(requirement) ?? {});
+      const schemes = Object.keys(requirement);
       if (schemes.length === 0) {
         return {};
       }
@@ -350,9 +400,7 @@ export class CaseBuilder {
         return { value: Object.fromEntries(schemes.map((scheme) => [scheme, variant])) };
       }
     }
-    const names = requirements
-      .map((requirement) => Object.keys(asRecord(requirement) ?? {}).join(" and "))
-      .join(" or ");
+    const names = requirements.map((requirement) => Object.keys(requirement).join(" and ")).join(" or ");
     return { problem: `no auth hook${security ? ` variant '${security}'` : ""} for ${names}` };
   }
 
@@ -440,33 +488,120 @@ export class CaseBuilder {
     });
   }
 
-  /** Requests that break one constraint each, made from the first valid case. */
   private negativeCases(operation: ApiOperation, extension: Extension, positive: GeneratedCase[]): GeneratedCase[] {
-    const { enabled, maxCasesPerOperation = 20, excludeTags = ["real-backend"] } = this.config.negativeTests ?? {};
-    const { negative = {}, dependsOn = [] } = extension;
+    const {
+      enabled,
+      maxCasesPerOperation = 20,
+      excludeTags = ["real-backend"],
+      auth = true,
+    } = this.config.negativeTests ?? {};
     const tags = [...operation.tags, ...(extension.tags ?? [])].map((tag) => tag.toLowerCase());
+    if (
+      !enabled ||
+      extension.negative?.enabled === false ||
+      excludeTags.some((tag) => tags.includes(tag.toLowerCase()))
+    ) {
+      return [];
+    }
+    return [
+      ...(auth ? this.refusedCases(operation, extension, positive) : []),
+      ...this.mutatedCases(operation, extension, positive),
+    ].slice(0, maxCasesPerOperation);
+  }
+
+  /** Requests whose credentials the server must refuse, made from the first valid case. */
+  private refusedCases(operation: ApiOperation, extension: Extension, positive: GeneratedCase[]): GeneratedCase[] {
+    // Refusing takes no valid credentials, so a case that lacks only those will do.
+    const candidates = positive.filter(
+      (item) => !item.test.skip && expectsSuccess(item) && (item.problem || item.test.auth),
+    );
+    const seed = candidates.find(({ problem }) => !problem) ?? candidates[0];
+    if (!seed) {
+      return [];
+    }
+    const key = keyOf(seed);
+    return this.authFaults(operation)
+      .map((fault) => this.build(operation, extension, { key, fault }))
+      .filter(({ problem, test }) => !problem && !(seed.problem && test.dependsOn));
+  }
+
+  private authFaults(operation: ApiOperation): AuthFault[] {
+    const requirements = this.requirementsOf(operation);
+    if (requirements.length === 0 || requirements.some((requirement) => Object.keys(requirement).length === 0)) {
+      return [];
+    }
+    const { responses } = operation;
+    const has = (status: number): boolean => chooseStatus(responses, status, undefined) !== undefined;
+    // Some APIs answer 403 to everyone they refuse, and say so.
+    const status = !has(401) && has(403) ? 403 : 401;
+    const faults: AuthFault[] = [{ key: "auth-missing", status }];
+    for (const requirement of requirements) {
+      const schemes = Object.keys(requirement);
+      const key = `auth-invalid-${schemes.map(slug).join("-")}`;
+      const parameters = schemes.map((scheme) => this.credentialParameter(scheme));
+      if (schemes.every((scheme) => authHook(this.config, scheme, "invalid"))) {
+        faults.push({ key, status, auth: Object.fromEntries(schemes.map((scheme) => [scheme, "invalid"])) });
+      } else if (parameters.every((parameter) => parameter !== undefined)) {
+        faults.push({ key, status, parameters });
+      }
+      for (const weak of schemes.filter((scheme) => scopesOf(requirement, scheme).length > 0)) {
+        const variants = schemes.map((scheme) => [scheme, scheme === weak ? "insufficientScope" : "valid"] as const);
+        const auth = Object.fromEntries(variants);
+        // Another alternative may ask for no scopes, and then accepts this.
+        const isEnough = requirements.some((other) =>
+          Object.keys(other).every(
+            (scheme) => auth[scheme] === "valid" || (scheme === weak && scopesOf(other, scheme).length === 0),
+          ),
+        );
+        if (!isEnough && variants.every(([scheme, variant]) => authHook(this.config, scheme, variant))) {
+          faults.push({ key: `auth-scope-${slug(weak)}`, status: 403, auth });
+        }
+      }
+    }
+    // Alternatives that differ in their scopes alone make the same requests.
+    return [...new Map(faults.map((fault) => [fault.key, fault])).values()];
+  }
+
+  private credentialParameters(operation: ApiOperation): CredentialParameter[] {
+    const schemes = this.requirementsOf(operation).flatMap((requirement) => Object.keys(requirement));
+    return schemes.flatMap((scheme) => this.credentialParameter(scheme) ?? []);
+  }
+
+  private credentialParameter(schemeName: string): CredentialParameter | undefined {
+    const scheme = dereference(this.root, this.securitySchemes[schemeName]).value;
+    const type = scheme?.type === "http" ? String(scheme.scheme).toLowerCase() : scheme?.type;
+    const authorization = { in: "header", name: "Authorization" };
+    switch (type) {
+      case "apiKey":
+        return { in: String(scheme?.in), name: String(scheme?.name), invalid: "invalid" };
+      case "bearer":
+      case "oauth2":
+      case "openIdConnect":
+        return { ...authorization, invalid: "Bearer invalid" };
+      case "basic":
+        return { ...authorization, invalid: `Basic ${btoa("invalid:invalid")}` };
+      default:
+        return undefined;
+    }
+  }
+
+  /** Requests that break one constraint each, made from the first valid case. */
+  private mutatedCases(operation: ApiOperation, extension: Extension, positive: GeneratedCase[]): GeneratedCase[] {
+    const { negative = {}, dependsOn = [] } = extension;
     const isLinked = this.links.some((link) => link.source === operation || link.to === operation);
     const status = negative.status ?? lowestClientError(operation.responses);
     const seedId = negative.seedExample && `${operation.id}+${negative.seedExample}`;
     const usable = positive.filter(({ problem, test }) => !problem && !test.skip);
     const seed = usable.find(({ test }) => test.operationId === seedId) ?? usable.find(expectsSuccess);
-    if (
-      !enabled ||
-      negative.enabled === false ||
-      status === undefined ||
-      !seed ||
-      isLinked ||
-      dependsOn.length > 0 ||
-      excludeTags.some((tag) => tags.includes(tag.toLowerCase()))
-    ) {
+    if (status === undefined || !seed || isLinked || dependsOn.length > 0) {
       return [];
     }
-    const key = seed.test.operationId.slice(operation.id.length + 1) || undefined;
+    const key = keyOf(seed);
     // A body field and a parameter may share a name, and so their keys.
     const mutations = new Map(this.mutations(operation, key, negative.fields).map((item) => [item.key, item]));
-    return [...mutations.values()]
-      .slice(0, maxCasesPerOperation)
-      .map((mutation) => this.build(operation, { ...extension, status }, { key, mutation }));
+    return [...mutations.values()].map((mutation) =>
+      this.build(operation, { ...extension, status }, { key, mutation }),
+    );
   }
 
   private mutations(
@@ -518,6 +653,24 @@ interface DocumentLink {
 export function authHook(config: Pick<TestConfig, "auth">, scheme: string, variant: string) {
   const entry = config.auth?.[scheme];
   return typeof entry === "function" ? (variant === "valid" ? entry : undefined) : entry?.[variant];
+}
+
+/** The name of the example a case was made from. */
+function keyOf({ test, operation }: GeneratedCase): string | undefined {
+  return test.operationId.slice(operation.id.length + 1) || undefined;
+}
+
+function scopesOf(requirement: ObjectMap, scheme: string): unknown[] {
+  const scopes = requirement[scheme];
+  return Array.isArray(scopes) ? scopes : [];
+}
+
+function isSameParameter(credential: CredentialParameter, parameter: ObjectMap): boolean {
+  const name = String(parameter.name);
+  return (
+    parameter.in === credential.in &&
+    (credential.in === "header" ? name.toLowerCase() === credential.name.toLowerCase() : name === credential.name)
+  );
 }
 
 function isJsonMedia(type: string): boolean {
@@ -581,9 +734,10 @@ function chooseStatus(
   );
 }
 
+/** What an invalid request gets. It has valid credentials, so 401 and 403 are not it. */
 function lowestClientError(responses: Record<string, ObjectMap>): number | undefined {
   const [status] = Object.keys(responses)
-    .filter((key) => /^4\d\d$/.test(key))
+    .filter((key) => /^4\d\d$/.test(key) && key !== "401" && key !== "403")
     .sort();
   return status === undefined ? undefined : Number(status);
 }

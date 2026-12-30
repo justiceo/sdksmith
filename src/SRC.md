@@ -58,6 +58,10 @@ ownership and testability, not a change in generation strategy.
   - Emits the per-document part of `api/server.ts`: the `serverOperations` map,
     `serverExamples`, and `createServer()`.
 
+- `server-auth.ts`
+  - Contains the generated `api/server-auth.ts`: verifiers for API keys, basic, cookies and JWTs, on Web Crypto
+    alone. A file of its own in both output modes, so its exports can't clash with client function names.
+
 - `mcp-helper.ts`
   - Generated MCP server runtime source for protocol 2026-07-28 (`mcpCreate`: per-request `_meta`
     checks, `server/discover`, Streamable HTTP `fetch` with routing-header checks, flat tool

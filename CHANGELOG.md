@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
+## 0.13.0
+
+### Added
+
+- `includeServerAuth` (`--include-server-auth`) emits `api/server-auth.ts`: verifiers for API keys, basic credentials, signed cookies and JWTs, and the functions they are made of. See [Ready-made verifiers](README.md#ready-made-verifiers).
+- `sdksmith test --negative-tests` also sends each operation that requires credentials without them, with made-up ones, and with those of an auth hook's `insufficientScope` variant, and expects `401` or `403`. `negativeTests: { auth: false }` turns this off.
+- Handlers and hooks of the generated server get `principal`: whom the request was authenticated as, whichever scheme accepted it. `auth` still has the principals by scheme.
+- `server.inject()` takes headers and cookies that the operation doesn't declare, for credentials.
+- `createServer` warns when an operation that requires credentials is registered with `route` and no `security` option enforces it. `security: false` says that something else does.
+
+### Changed
+
+- `WWW-Authenticate` is now sent with `reject(401)`, unless the verifier sets its own. It says `error="invalid_token"` for a bearer token, and `error="insufficient_scope"` with the scopes on the `403` for a missing scope. Basic challenges have the `realm` they require.
+- Principals are `unknown`, and no longer `any`, in handlers typed as `ServerHandlers<App>`. Write `ServerHandlers<App, typeof security>` to have them typed.
+- Invalid requests of `--negative-tests` no longer expect a documented `401` or `403`, since they carry valid credentials.
+- A test run whose only passing cases are negative ones fails when others were skipped for want of an example or credentials.
+
 ## 0.12.0
 
 ### Added

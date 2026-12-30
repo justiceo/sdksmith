@@ -224,8 +224,11 @@ class Run {
           `fetch, run the server with Node, or list them in recordingExcludeUrls: ${unrecorded.join(", ")}.`,
       });
     }
-    // Skipping everything for want of examples or credentials tests nothing, and must not look like success.
-    const isBlocked = summary.passed === 0 && this.plan.cases.some(({ skip }) => skip && !skip.onPurpose);
+    // Skipping everything for want of examples or credentials tests nothing, and must not look like success. Nor may the
+    // requests that are refused for want of them.
+    const negative = new Set(this.plan.cases.flatMap(({ id, generated }) => (generated?.negative ? [id] : [])));
+    const hasPassed = results.some(({ status, operationId }) => status === "passed" && !negative.has(operationId));
+    const isBlocked = !hasPassed && this.plan.cases.some(({ skip }) => skip && !skip.onPurpose);
     if (isBlocked) {
       this.diagnostics.push({
         level: "error",

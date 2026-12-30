@@ -47,6 +47,7 @@ Useful flags:
 --no-metadata               Skip document metadata export.
 --include-client            Emit a typed fetch-based client SDK (api/client.ts).
 --include-server            Emit a typed server stub with handler registration and test helpers (api/server.ts).
+--include-server-auth       Emit verifiers for API keys, basic, cookies and JWTs (api/server-auth.ts; implies the server).
 --include-mcp               Emit an MCP server exposing each operation as a tool (api/mcp.ts; implies the client).
 --include-mcp-worker        Also emit a Cloudflare Workers entry point for the MCP server (api/mcp-worker.ts).
 --include-mcp-oauth         Emit an OAuth authorization server for MCP clients (api/mcp-oauth.ts).
@@ -124,7 +125,7 @@ npm install -D ajv ajv-formats              # checks JSON Schemas; not needed wi
 npx sdksmith test --input openapi.yaml --base-url http://localhost:3000 --coverage-report
 npx sdksmith test --list                    # what would run, and why the rest would not
 npx sdksmith test --operation getOrder      # one operation, and what it depends on
-npx sdksmith test --negative-tests          # invalid requests too, which must get the documented 4xx
+npx sdksmith test --negative-tests          # invalid requests and credentials too, which must be refused
 npx sdksmith test login.spectest.yaml       # one suite, alone
 ```
 
@@ -152,6 +153,26 @@ With `operations`, responses are checked by the generated Zod schemas, `x-valida
 - A response's `links` supply the parameters that have no example, and order the cases: `getOrder` runs after the `createOrder` whose ID it uses. Beside the standard expressions, `$generated.<field>` and `$state.<key>` work. `x-spectest-requestBodyTarget` on a link sets one field of the body, by JSON pointer.
 - `{{uuid}}`, `{{timestamp}}` and `{{shortId}}` in an example become fresh values on every run.
 - `x-spectest`, on an operation or an example, adjusts a case: `status`, `tags`, `skip`, `skipReason`, `phase` (`setup`, `main` or `teardown`), `dependsOn`, `security` (a variant of the auth hook, or `none`), `generate`, `beforeSend` and `postTest` (names in `test.hooks`), `captureFromLogs`, and `negative`.
+
+### Negative tests
+
+`--negative-tests` (or `negativeTests: { enabled: true }`) adds requests that must be refused:
+
+- Invalid input: each breaks one constraint of the body, the query or a cookie, and expects the operation's lowest documented 4xx other than `401` and `403`.
+- Refused credentials, for each operation whose `security` allows no anonymous access: none at all, and made-up ones for each alternative. They expect `401`, or `403` if that is all the document has, and need no `auth` hooks.
+- Missing scopes: with an `insufficientScope` variant of a scheme's `auth` hook, valid credentials that lack the operation's scopes, which expect `403`.
+
+```ts
+auth: {
+  bearerAuth: {
+    valid: () => ({ headers: { authorization: `Bearer ${process.env.API_TOKEN}` } }),
+    insufficientScope: () => ({ headers: { authorization: `Bearer ${process.env.UNSCOPED_TOKEN}` } }),
+    invalid: () => ({ headers: { authorization: `Bearer ${process.env.EXPIRED_TOKEN}` } }), // instead of a made-up one
+  },
+},
+```
+
+Operations tagged `real-backend` (see `excludeTags`) or with `x-spectest: { negative: { enabled: false } }` get none. `negativeTests: { auth: false }` leaves out the credentials, for a server that locks out a client after several bad ones.
 
 ### Suites
 
@@ -493,9 +514,9 @@ const security = {
 
 // One handler per operation (a missing one is a compile error), getting the flat input (XInput).
 const handlers: ServerHandlers<App, typeof security> = {
-  getUser: async ({ userId }, { auth, app, reply }) => {
-    // auth is typed from getUser's own security: { bearerAuth: { userId } } | { sessionCookie: { userId } }
-    const user = await app.db.users.find(userId);
+  getUser: async ({ userId }, { principal, app, reply }) => {
+    // principal is what the verifier that accepted the request returned: { userId } here, for either scheme
+    const user = await app.db.users.findVisibleTo(principal.userId, userId);
     return user ?? reply(404, { message: "Not found" });
   },
   // ...
@@ -516,12 +537,61 @@ The rules:
 
 - An operation's requirements are alternatives, tried in order; the schemes inside one must all accept, checked in the order written. `security: []` is public, and an empty `{}` alternative makes authentication optional.
 - A verifier gets the credential already extracted (the bearer token, the basic credentials, or the API key from its header, query or cookie), the scheme, the requirement's scopes, the operation, the path parameters as matched, the raw request (`rawHeaders`, `rawBody`, for signature checks) and `app`. It returns `skip()`, `accept(principal, grantedScopes)` or `reject(status, body?)`.
-- `skip()` moves to the next alternative; when every alternative skips, the answer is `401` with a `WWW-Authenticate` challenge for the operation's HTTP schemes. `reject` answers at once. `accept` is followed by a scope check: a required scope missing from the granted ones is a `403`.
+- `skip()` moves to the next alternative; when every alternative skips, the answer is `401`. `reject` answers at once. `accept` is followed by a scope check: a required scope missing from the granted ones is a `403`. Scopes are compared as they are, so expand a scope that implies others before granting it.
+- A `401` has a `WWW-Authenticate` challenge for the operation's HTTP schemes, which says `error="invalid_token"` for a rejected bearer token; the `403` for a missing scope says `error="insufficient_scope"` and names the scopes. A header given to `reject(status, body, headers)` replaces it.
+- A handler gets `principal`, which is what the accepting verifier returned, and `undefined` for an anonymous request. `auth` has the principals by scheme name, for a requirement that combines schemes; `principal` is then that of the first. Hooks get both, once the request is authenticated.
+- Both are typed from the operation's own `security` and your verifiers, so write `ServerHandlers<App, typeof security>`: without the second argument they are `unknown`.
 - Authentication runs before validation, so an anonymous caller gets a `401` and not validation details.
 - Requests go through `onRequest` (before matching; return a result to answer, for CORS preflight or maintenance), then matching, authentication, parsing (with `refine`), `beforeHandler(input, ctx)` (for input-dependent rate limits), the handler, the response check, and `onResponse(result, ctx)` (logging, extra headers), which sees every response, errors included.
 - JSON and `application/x-www-form-urlencoded` bodies are parsed (add the form media type to `mediaTypes`). `handle()` takes a `rawBody` beside a pre-parsed body, for frameworks that parse first.
 
-Without `security` or `handlers`, nothing is enforced, as before; `route.<operation>()` registration keeps working and can be mixed with `security`.
+Without `security` or `handlers`, nothing is enforced: `route.<operation>()` registration works as before, with a warning for the first operation that requires credentials. Pass `security` to enforce it there too. `security: false` enforces nothing, with `handlers` as well, for when something in front of the server authenticates.
+
+### Ready-made verifiers
+
+Pass `includeServerAuth: true` (or `--include-server-auth`) to also emit `api/server-auth.ts`, with verifiers for the common schemes. Use them, mix them with your own, or build on the functions they are made of. They use only Web Crypto, so they run on Node 20+, Bun, Deno and Workers.
+
+```ts
+import { apiKeyVerifier, cookieVerifier, jwtScopes, jwtVerifier } from "./api/server-auth.js";
+
+const security = {
+  bearerAuth: jwtVerifier(
+    { issuer: "https://id.example.com/", audience: "https://api.example.com", jwksUrl: "https://id.example.com/jwks.json" },
+    async (claims, { app }) => {
+      const user = await app.db.users.findBySubject(claims.sub);
+      return user && { principal: { userId: user.id }, scopes: jwtScopes(claims) }; // undefined is a 401
+    },
+  ),
+  sessionCookie: cookieVerifier({
+    secret: [env.COOKIE_SECRET, env.OLD_COOKIE_SECRET], // the first signs, all verify
+    find: async (id, { app }) => {
+      const session = await app.db.sessions.find(id);
+      return session && { principal: { userId: session.userId } };
+    },
+  }),
+  serviceKey: apiKeyVerifier([{ key: env.BILLING_KEY, principal: { service: "billing" }, scopes: ["invoices.write"] }]),
+} satisfies ServerSecurity<App>;
+```
+
+| Verifier | Checks |
+| --- | --- |
+| `credentialVerifier(find)` | Any scheme with a credential: skips an absent one, and rejects one that `find` returns nothing for. |
+| `apiKeyVerifier(keys)` | Keys known at startup, in constant time. For keys in a database, use `credentialVerifier` and look up `await hashKey(key)`. |
+| `basicVerifier(find)` | Decodes the username and password, and hands them to `find`. |
+| `cookieVerifier({ secret, find })` | A cookie from `signCookie`: its signature, name and expiry. |
+| `jwtVerifier(options, find?)` | A JWT's signature, `iss`, `aud`, `exp` (required) and `nbf`. RS, PS, ES256, ES384 and EdDSA keys from `jwksUrl`, or HS256 with `secret`. Without `find`, the principal is the claims. |
+
+| Function | Does |
+| --- | --- |
+| `signCookie({ name, value, secret, maxAge })`, `verifyCookie({ name, cookie, secret })` | Sign a value and its expiry for `Set-Cookie`, and read it back. The value is signed, not encrypted. |
+| `verifySignature({ payload, signature, secret, encoding? })` | Checks a webhook's HMAC-SHA256, in hex or base64. Checking a timestamp against replays is up to you. |
+| `jwtReader(options)`, `jwtScopes(claims)` | Check a JWT outside a verifier (a WebSocket, say), and read its `scope` or `scp`. |
+| `constantTimeEqual(a, b)`, `hashKey(key)`, `decodeBasic(credential)` | The smaller pieces. `hashKey` is for random keys, not for passwords. |
+
+- An empty or unset secret, key, issuer or audience throws when the verifier is made, so a missing environment variable stops the server.
+- `audience` is required, since a token that the same issuer made for another API is otherwise accepted. `audience: false` allows that, for issuers that set none.
+- JWT keys are cached for 10 minutes, and fetched again, at most every 30 seconds, for a token that names an unknown one. While the issuer can't be reached, the last keys keep working; without any, the request is a `500`.
+- Cookies are sent by browsers on requests other sites cause too. Set `SameSite=Lax` (and `HttpOnly; Secure`) on a session cookie.
 
 ### Handler types and test helpers
 
@@ -530,7 +600,7 @@ Handler inputs, return values, and `reply()`/raw reply statuses are all inferred
 For tests, the stub ships with example data and helpers:
 
 - `serverExamples.<operation>` holds an example `request` (`params`, `query`, `headers`, `cookies`, `body`) and an example body per response status. Examples come from the document's `example`/`examples`; where there are none they are synthesized from the schema (`default`, `const`, `enum`, `format`, and min/max constraints are honored).
-- `server.inject("getUser", overrides?)` sends the operation's example request, merged with any overrides, through the full server in-process and returns `{ status, headers, body }`. No network is involved.
+- `server.inject("getUser", overrides?)` sends the operation's example request, merged with any overrides, through the full server in-process and returns `{ status, headers, body }`. No network is involved. `headers` and `cookies` take credentials too: `server.inject("getUser", { headers: { authorization: "Bearer test" } })`.
 - `createServer({ mock: true })` answers operations that have no handler with their example success response, which gives you a ready-made mock API (for example, as the `fetch` of the generated client).
 
 ```ts
@@ -689,6 +759,7 @@ Exact output depends on the OpenAPI document and selected options. Component nam
 | `includeRouteMap` | `true` |
 | `includeClient` | `false` |
 | `includeServer` | `false` (requires `includeRouteMap`) |
+| `includeServerAuth` | `false` (implies `includeServer`) |
 | `includeMcp` | `false` (implies `includeClient`) |
 | `includeMcpWorker` | `false` (implies `includeMcp`) |
 | `includeMcpOauth` | `false` |
@@ -836,6 +907,7 @@ OpenAPI document surfaces:
 | Deprecated operations/components | exact | Included by default; can be skipped with `includeDeprecated: false`. |
 | Outbound client SDK (`includeClient`) | exact/metadata-only | Opt-in `api/client.ts`; only `application/json` request/response bodies are serialized/parsed automatically. |
 | Server (`includeServer`) | exact/metadata-only | Opt-in `api/server.ts`; enforces `security` through verifiers, JSON and form bodies; examples are synthesized best-effort where the document has none. |
+| Server verifiers (`includeServerAuth`) | exact | Opt-in `api/server-auth.ts`; API keys, basic, signed cookies and JWTs. Not mutual TLS. |
 | MCP OAuth (`includeMcpOauth`) | exact | Opt-in `api/mcp-oauth.ts`; authorization code with PKCE S256 for public clients, stateless dynamic registration. |
 | MCP server (`includeMcp`, `includeMcpWorker`) | exact/metadata-only | Opt-in `api/mcp.ts` and `api/mcp-worker.ts`; one tool per operation with flat arguments and documented output schemas, calls go through the generated client (JSON bodies only); MCP `2026-07-28`, plus the 2025 revisions without sessions, over stateless Streamable HTTP. |
 

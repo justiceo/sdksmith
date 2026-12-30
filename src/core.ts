@@ -14,6 +14,8 @@ export interface ConvertOpenApiToZodOptions {
   includeServer?: boolean;
   /** With includeServer: emit an example request and response per operation, for inject() and mock. Default true. */
   includeServerExamples?: boolean;
+  /** Emit api/server-auth.ts: ready-made verifiers (API key, basic, cookie, JWT) for the server's `security`. Implies includeServer. */
+  includeServerAuth?: boolean;
   includeMcp?: boolean;
   includeMcpWorker?: boolean;
   /** Emit api/mcp-oauth.ts, an OAuth 2.1 authorization server for MCP clients (claude.ai, ChatGPT, Gemini). */
@@ -141,6 +143,7 @@ export function resolveOptions(options: ConvertOpenApiToZodOptions): ResolvedOpt
     includeServer: options.includeServer ?? false,
     includeServerExamples: options.includeServerExamples ?? true,
     includeMcp: options.includeMcp ?? false,
+    includeServerAuth: options.includeServerAuth ?? false,
     includeMcpWorker: options.includeMcpWorker ?? false,
     includeMcpOauth: options.includeMcpOauth ?? false,
     clientValidation: options.clientValidation ?? "full",

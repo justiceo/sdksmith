@@ -29,6 +29,7 @@ import { hoistReferences } from "./references.js";
 import { routeHelperCode } from "./route-helper.js";
 import { componentHasCycle, convertSchema, findCycleEdges } from "./schema.js";
 import { convertServerFunctions } from "./server.js";
+import { serverAuthLines } from "./server-auth.js";
 import { serverHelperCode } from "./server-helper.js";
 
 export { defineConfig, type SdksmithConfig } from "./config.js";
@@ -192,8 +193,9 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
   ];
 
   const hasStreams = operations.entries.some((entry) => entry.streams);
-  const includeServer = resolved.includeServer && resolved.includeRouteMap;
-  if (resolved.includeServer && !resolved.includeRouteMap) {
+  const wantsServer = resolved.includeServer || resolved.includeServerAuth;
+  const includeServer = wantsServer && resolved.includeRouteMap;
+  if (wantsServer && !resolved.includeRouteMap) {
     diagnostics.push({
       level: "error",
       code: "invalid.serverWithoutRouteMap",
@@ -248,8 +250,15 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     const singleFileOutputs: GeneratedOutput[] = [{ path: resolved.outputFileName, contents: generatedFile(lines) }];
     const directoryEnd = resolved.outputFileName.lastIndexOf("/") + 1;
     const outputDirectory = resolved.outputFileName.slice(0, directoryEnd);
+    const module = `./${resolved.outputFileName.slice(directoryEnd).replace(/\.[cm]?tsx?$/, "")}`;
+    if (includeServer && resolved.includeServerAuth) {
+      singleFileOutputs.push({
+        path: `${outputDirectory}server-auth.ts`,
+        contents: generatedFile(serverAuthLines(module)),
+      });
+    }
+
     if (resolved.includeMcpWorker) {
-      const module = `./${resolved.outputFileName.slice(directoryEnd).replace(/\.[cm]?tsx?$/, "")}`;
       singleFileOutputs.push({
         path: `${outputDirectory}mcp-worker.ts`,
         contents: generatedFile(mcpWorkerLines(module)),
@@ -326,6 +335,9 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     serverLines.push(...serverHelperCode(hasStreams));
     serverLines.push(...convertServerFunctions(operations, serverShared).lines);
     outputs.push({ path: "api/server.ts", contents: generatedFile(serverLines) });
+    if (resolved.includeServerAuth) {
+      outputs.push({ path: "api/server-auth.ts", contents: generatedFile(serverAuthLines("./server")) });
+    }
   }
 
   if (includeClient) {
