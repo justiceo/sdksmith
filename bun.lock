@@ -15,6 +15,7 @@
         "@types/pg": "^8.23.1",
         "ajv": "^8.20.0",
         "ajv-formats": "^3.0.1",
+        "json-p3": "^3.1.0",
         "knip": "^6.56.2",
         "mongodb": "^8.0.0",
         "mysql2": "^3.27.0",
@@ -205,6 +206,8 @@
     "is-property": ["is-property@1.0.2", "", {}, "sha512-Ks/IoX00TtClbGQr4TWXemAnktAQvYB7HzcCxDGqEZU6oCmb2INHuOoKxbtR+HFkmYWBKv/dOZtGRiAjDhj92g=="],
 
     "jiti": ["jiti@2.7.0", "", { "bin": { "jiti": "lib/jiti-cli.mjs" } }, "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ=="],
+
+    "json-p3": ["json-p3@3.1.0", "", {}, "sha512-z4BWRTG2MO4s5NQUjqTE+cKEpiLU2qw+gbC2J8KhOIkO8x5HeFb9V6hKIPObtZ6MSRhm15zD6uXAqxDXq/FPyQ=="],
 
     "json-schema-traverse": ["json-schema-traverse@1.1.0", "", {}, "sha512-//F+WGC8uFp9ueYWUKQhHohF6O7Gud7No1BI/o8OsZ/i/m3AshiQbfgyz3tsTrdpATdM9o8/ngzoK2OmGRGeWw=="],
 

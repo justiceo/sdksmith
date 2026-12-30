@@ -1,18 +1,25 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import YAML from "yaml";
+import type { ConversionDiagnostic } from "./diagnostics.js";
+import { asRecord } from "./emit.js";
 import { joinOpenApiDocuments } from "./join.js";
 import { sourceOf } from "./json.js";
+import { applyOverlay } from "./overlays/index.js";
 
 export interface OpenApiSource {
   document: unknown;
   /** The file the value at a JSON pointer was read from: the input file, or for a directory the file that defined it. */
   fileOf(pointer: string): string | undefined;
+  /** Overlay actions that changed nothing. */
+  warnings: ConversionDiagnostic[];
 }
 
 export interface LoadOptions {
   /** Files to leave out of a directory input: a bundle written beside its own sources, say. */
   exclude?: string[];
+  /** Overlay files to apply to the document, in this order. */
+  overlays?: string[];
 }
 
 const documentExtensions = new Set([".yaml", ".yml", ".json"]);
@@ -21,11 +28,24 @@ export async function loadOpenApiDocument(path: string, options: LoadOptions = {
   return (await loadOpenApiSource(path, options)).document;
 }
 
-/** Reads a document from one file, or from every OpenAPI file directly inside a directory, joined. */
+/**
+ * Reads a document from one file, or from every OpenAPI file directly inside a directory, joined, and applies the
+ * overlays to it.
+ */
 export async function loadOpenApiSource(path: string, options: LoadOptions = {}): Promise<OpenApiSource> {
+  const source = await readSource(path, options);
+  for (const file of options.overlays ?? []) {
+    const applied = await applyOverlay(source.document, await readDocumentFile(file), file);
+    source.document = applied.document;
+    source.warnings.push(...applied.warnings);
+  }
+  return source;
+}
+
+async function readSource(path: string, options: LoadOptions): Promise<OpenApiSource> {
   if (!(await stat(path)).isDirectory()) {
     const document = await readDocumentFile(path);
-    return { document, fileOf: () => path };
+    return { document, fileOf: () => path, warnings: [] };
   }
   const excluded = new Set((options.exclude ?? []).map((file) => resolve(file)));
   const names = (await readdir(path, { withFileTypes: true }))
@@ -36,11 +56,13 @@ export async function loadOpenApiSource(path: string, options: LoadOptions = {})
   if (names.length === 0) {
     throw new Error(`No OpenAPI files (.yaml, .yml, .json) in ${path}`);
   }
-  const parts = await Promise.all(
+  const files = await Promise.all(
     names.map(async (name) => ({ file: join(path, name), document: await readDocumentFile(join(path, name)) })),
   );
+  // An overlay kept beside the files it changes is not one of them.
+  const parts = files.filter(({ document }) => asRecord(document)?.overlay === undefined);
   const joined = joinOpenApiDocuments(parts);
-  return { document: joined.document, fileOf: (pointer) => sourceOf(joined.sources, pointer) };
+  return { document: joined.document, fileOf: (pointer) => sourceOf(joined.sources, pointer), warnings: [] };
 }
 
 /** Parses a document that did not come from a named file (standard input): JSON, else YAML. */

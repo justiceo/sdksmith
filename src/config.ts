@@ -18,6 +18,8 @@ export interface SdksmithConfig extends ConvertOpenApiToZodOptions {
   outputFile?: string;
   /** A file to write the whole document to, joined, as JSON. */
   bundle?: string;
+  /** Overlay files (Overlay Specification 1.x) to apply to the document, in this order, before anything reads it. */
+  overlays?: string[];
   /** Exit non-zero when generation emits warnings. */
   failOnWarning?: boolean;
   /** The rules `sdksmith lint` checks. */
@@ -45,6 +47,7 @@ const configKeys: Record<keyof SdksmithConfig, true> = {
   singleFile: true,
   outputFile: true,
   bundle: true,
+  overlays: true,
   failOnWarning: true,
   lint: true,
   diff: true,
@@ -97,6 +100,10 @@ export function checkConfig(value: unknown, label: string): SdksmithConfig {
     if (config[key] !== undefined && typeof config[key] !== "string") {
       throw new Error(`${label}: ${key} must be a string.`);
     }
+  }
+  const { overlays } = config;
+  if (overlays !== undefined && !(Array.isArray(overlays) && overlays.every((file) => typeof file === "string"))) {
+    throw new Error(`${label}: overlays must be a list of file paths.`);
   }
   return config as SdksmithConfig;
 }

@@ -9,7 +9,8 @@ import { asRecord } from "./emit.js";
 import { publicDocument } from "./filter.js";
 import { convertOpenApiToZod } from "./index.js";
 import { lintOpenApiDocument } from "./lint.js";
-import { loadOpenApiDocument, loadOpenApiSource, parseOpenApiText } from "./loader.js";
+import type { ConversionDiagnostic } from "./diagnostics.js";
+import { loadOpenApiDocument, loadOpenApiSource, type OpenApiSource, parseOpenApiText } from "./loader.js";
 import { readPackageVersion } from "./version.js";
 
 type Command = "generate" | "lint" | "diff";
@@ -22,6 +23,7 @@ interface CliFlags {
   input?: string;
   output?: string;
   bundle?: string;
+  overlays?: string[];
   failOnWarning?: boolean;
   convert: ConvertOpenApiToZodOptions;
   base?: string;
@@ -50,6 +52,7 @@ Options:
   --config <path>             Config file to use instead of the working directory's sdksmith.config.*.
   --no-config                 Ignore the working directory's config file.
   --bundle <file>             Also write the whole document, joined, as one JSON file.
+  --overlay <file>            Apply an Overlay document to the input before anything reads it. Repeatable, in order.
   --exclude-internal          Remove x-internal items from output and bundle.
   --output-file <name>        Generated file name for --single-file. Default: schemas.ts.
   --name-prefix <value>       Prefix for component schema exports.
@@ -141,6 +144,10 @@ function parseArgs(argv: string[]): ParsedCli {
         break;
       case "--bundle":
         flags.bundle = requireValue(arg, value);
+        index += 1;
+        break;
+      case "--overlay":
+        flags.overlays = [...(flags.overlays ?? []), requireValue(arg, value)];
         index += 1;
         break;
       case "--base":
@@ -290,6 +297,7 @@ interface Settings {
   input: string;
   output?: string;
   bundle?: string;
+  overlays: string[];
   failOnWarning: boolean;
   convert: ConvertOpenApiToZodOptions;
   config: SdksmithConfig;
@@ -304,6 +312,7 @@ async function resolveSettings(flags: CliFlags): Promise<Settings> {
     input,
     output,
     bundle,
+    overlays = [],
     failOnWarning,
     singleFile,
     outputFile,
@@ -327,22 +336,38 @@ async function resolveSettings(flags: CliFlags): Promise<Settings> {
     input: resolvedInput,
     output: flags.output ?? configPath(directory, output),
     bundle: flags.bundle ?? configPath(directory, bundle),
+    overlays: flags.overlays ?? overlays.map((file) => configPath(directory, file)!),
     failOnWarning: flags.failOnWarning ?? failOnWarning ?? false,
     convert,
     config: { ...config, diff: { ...config.diff, base: configPath(directory, config.diff?.base) } },
   };
 }
 
-// A bundle written into the directory it was joined from must not be read back as one of its files.
-function loadOptions(settings: Settings): { exclude: string[] } {
-  return { exclude: settings.bundle === undefined ? [] : [settings.bundle] };
+function printDiagnostics(diagnostics: ConversionDiagnostic[]): void {
+  for (const item of diagnostics) {
+    process.stderr.write(`${item.level} ${item.code} ${item.path ?? "-"} ${item.message}\n`);
+  }
+}
+
+/** The input with the overlays applied. Says which of their actions changed nothing. */
+async function loadInput(settings: Settings): Promise<OpenApiSource> {
+  const source = await loadOpenApiSource(settings.input, {
+    // A bundle written into the directory it was joined from must not be read back as one of its files.
+    exclude: settings.bundle === undefined ? [] : [settings.bundle],
+    overlays: settings.overlays,
+  });
+  printDiagnostics(source.warnings);
+  if (settings.failOnWarning && source.warnings.length > 0) {
+    process.exitCode = 1;
+  }
+  return source;
 }
 
 async function generate(settings: Settings): Promise<void> {
   if (!settings.output && !settings.bundle) {
     throw new Error("--output is required");
   }
-  const input = await loadOpenApiDocument(settings.input, loadOptions(settings));
+  const { document: input, warnings } = await loadInput(settings);
   const object = asRecord(input);
   const document = settings.convert.includeInternal === false && object ? publicDocument(object) : input;
   const result =
@@ -368,12 +393,10 @@ async function generate(settings: Settings): Promise<void> {
       }),
     );
   }
-  for (const item of result.diagnostics) {
-    process.stderr.write(`${item.level} ${item.code} ${item.path ?? "-"} ${item.message}\n`);
-  }
+  printDiagnostics(result.diagnostics);
 
   const hasErrors = result.diagnostics.some((item) => item.level === "error");
-  const hasWarnings = result.diagnostics.some((item) => item.level === "warning");
+  const hasWarnings = warnings.length > 0 || result.diagnostics.some((item) => item.level === "warning");
   process.exitCode = hasErrors || (settings.failOnWarning && hasWarnings) ? 1 : 0;
 }
 
@@ -381,7 +404,7 @@ async function lint(settings: Settings): Promise<void> {
   if (!settings.config.lint) {
     throw new Error("sdksmith lint needs rules: add a `lint` option to the config file");
   }
-  const source = await loadOpenApiSource(settings.input, loadOptions(settings));
+  const source = await loadInput(settings);
   const issues = lintOpenApiDocument(source.document, settings.config.lint, source);
   for (const issue of issues) {
     process.stdout.write(`${issue.file ?? settings.input}: ${issue.path}: [${issue.rule}] ${issue.message}\n`);
@@ -418,7 +441,7 @@ async function diff(flags: CliFlags, settings: Settings): Promise<void> {
   }
   const before =
     base === "-" ? parseOpenApiText(await readStandardInput(), "standard input") : await loadOpenApiDocument(base);
-  const after = await loadOpenApiDocument(settings.input, loadOptions(settings));
+  const after = (await loadInput(settings)).document;
   const allow = [...(settings.config.diff?.allow ?? []), ...flags.allow];
   const counts = { breaking: 0, allowed: 0, compatible: 0 };
   for (const change of diffOpenApiDocuments(before, after)) {
@@ -430,7 +453,9 @@ async function diff(flags: CliFlags, settings: Settings): Promise<void> {
   }
   const allowed = counts.allowed > 0 ? ` (and ${counts.allowed} allowed)` : "";
   process.stderr.write(`${counts.breaking} breaking${allowed}, ${counts.compatible} compatible\n`);
-  process.exitCode = counts.breaking > 0 ? 1 : 0;
+  if (counts.breaking > 0) {
+    process.exitCode = 1;
+  }
 }
 
 async function main(): Promise<void> {

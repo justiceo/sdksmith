@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { configPath, loadConfigFile } from "../config-file.js";
 import type { ConversionDiagnostic } from "../diagnostics.js";
-import { loadOpenApiDocument } from "../loader.js";
+import { loadOpenApiSource } from "../loader.js";
 import { checkTestConfig } from "./config.js";
 import { formatCoverage, table } from "./coverage.js";
 import { createPlan, methodOf, type Plan, type PlannedCase, type PlanOptions } from "./plan.js";
@@ -22,6 +22,7 @@ Options also come from the config file, mostly from its test option; a flag over
 
 What to test:
   --input <path>                 OpenAPI YAML or JSON file, or a directory of them.
+  --overlay <file>               Apply an Overlay document to the input first. Repeatable, in order.
   --test-dir <dir>               Where suites are. Default: ./test.
   --base-url <url>               Where the API is.
   --start-cmd <command>          Start the server with this command, and stop it afterwards.
@@ -69,6 +70,7 @@ const flag = { type: "boolean" } as const;
 
 const flags = {
   input: text,
+  overlay: texts,
   "test-dir": text,
   "base-url": text,
   "start-cmd": text,
@@ -131,6 +133,8 @@ interface Settings {
   isOtherFolder: boolean;
   coverage?: CoverageOutput;
   failOnWarning: boolean;
+  /** Overlay actions that changed nothing. */
+  warnings: ConversionDiagnostic[];
 }
 
 interface CoverageOutput {
@@ -151,7 +155,8 @@ export async function runTestCommand(argv: string[]): Promise<void> {
   if (values.list && values["write-suites"] !== undefined) {
     throw new Error("Use either --list or --write-suites.");
   }
-  const { options, testDir, isOtherFolder, coverage, failOnWarning } = await resolveSettings(values);
+  const { options, testDir, isOtherFolder, coverage, failOnWarning, warnings } = await resolveSettings(values);
+  printDiagnostics(warnings);
   const [suite] = positionals;
   if (options.document === undefined && (coverage || values["write-suites"] !== undefined)) {
     throw new Error("A coverage report and --write-suites need an OpenAPI document: set --input.");
@@ -186,7 +191,7 @@ export async function runTestCommand(argv: string[]): Promise<void> {
     return;
   }
   const blocked = plan.cases.filter(({ skip }) => skip && !skip.onPurpose);
-  if (failOnWarning && (plan.diagnostics.length > 0 || blocked.length > 0)) {
+  if (failOnWarning && (warnings.length > 0 || plan.diagnostics.length > 0 || blocked.length > 0)) {
     for (const { id, skip } of blocked) {
       process.stderr.write(`warning testing.skipped ${id} ${skip!.reason}\n`);
     }
@@ -263,6 +268,8 @@ async function resolveSettings(values: Flags): Promise<Settings> {
   );
   const input = values.input ?? fromFile(config.input);
   const exclude = config.bundle === undefined ? [] : [fromFile(config.bundle)!];
+  const overlays = values.overlay ?? config.overlays?.map((file) => fromFile(file)!);
+  const source = input === undefined ? undefined : await loadOpenApiSource(input, { exclude, overlays });
   const options: PlanOptions = {
     ...base,
     ...flagged,
@@ -288,7 +295,7 @@ async function resolveSettings(values: Flags): Promise<Settings> {
     excludeTags: values["exclude-tag"] ?? config.excludeTags,
     operationIds: values.operation ?? config.operationIds,
     onlyMcp: values["only-mcp"] ?? config.onlyMcp,
-    document: input === undefined ? undefined : await loadOpenApiDocument(input, { exclude }),
+    document: source?.document,
   };
   const projectTestDir = fromFile(base.testDir);
   const file = values["coverage-report-file"] ?? fromFile(coverageReportFile);
@@ -299,6 +306,7 @@ async function resolveSettings(values: Flags): Promise<Settings> {
     isOtherFolder:
       values["test-dir"] !== undefined && resolve(values["test-dir"]) !== resolve(projectTestDir ?? defaultTestDir),
     failOnWarning: values["fail-on-warning"] ?? config.failOnWarning ?? false,
+    warnings: source?.warnings ?? [],
   };
 }
 

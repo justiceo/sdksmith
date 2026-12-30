@@ -90,8 +90,14 @@ ownership and testability, not a change in generation strategy.
     OpenAPI input.
 
 - `loader.ts`
-  - Loads OpenAPI YAML/JSON documents from disk.
+  - Loads OpenAPI YAML/JSON documents from disk, joins a directory of them, and applies the overlays it is
+    given.
   - Used by the CLI and tests, not by the core converter API.
+
+- `overlays/`
+  - `sdksmith/overlays`: `applyOverlay`, the Overlay Specification's actions on a parsed document.
+  - Its JSONPath comes from `json-p3`, an optional peer that is imported only when an overlay is applied.
+    Keep it out of every other module.
 
 - `testing/`
   - `sdksmith test`, and the `sdksmith/testing` entry point (`index.ts`).

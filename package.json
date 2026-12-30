@@ -36,6 +36,10 @@
     "./recordings": {
       "types": "./dist/recordings/index.d.ts",
       "import": "./dist/recordings/index.js"
+    },
+    "./overlays": {
+      "types": "./dist/overlays/index.d.ts",
+      "import": "./dist/overlays/index.js"
     }
   },
   "files": ["CHANGELOG.md", "dist"],
@@ -62,6 +66,7 @@
     "@mswjs/interceptors": { "optional": true },
     "ajv": { "optional": true },
     "ajv-formats": { "optional": true },
+    "json-p3": { "optional": true },
     "mongodb": { "optional": true },
     "mysql2": { "optional": true },
     "pg": { "optional": true }
@@ -71,6 +76,7 @@
     "@mswjs/interceptors": "^0.41.9",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
+    "json-p3": "^3.1.0",
     "mongodb": "^6.0.0 || ^7.0.0 || ^8.0.0",
     "mysql2": "^3.0.0",
     "pg": "^8.0.0",
@@ -84,6 +90,7 @@
     "@types/pg": "^8.23.1",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
+    "json-p3": "^3.1.0",
     "knip": "^6.56.2",
     "mongodb": "^8.0.0",
     "mysql2": "^3.27.0",

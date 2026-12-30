@@ -36,6 +36,7 @@ Useful flags:
 --input <path>              OpenAPI YAML or JSON file, or a directory of them. Required, here or in a config file.
 --output <dir>              Directory for generated files. Required, here or in a config file, unless --bundle is all you want.
 --output-file <name>        Generated file name for --single-file. Default: schemas.ts.
+--overlay <file>            Apply an Overlay document to the input before anything reads it. Repeatable, in order.
 --name-prefix <value>       Prefix for component schema exports.
 --name-suffix <value>       Suffix for component schema exports. Default: Schema.
 --operation-prefix <value>  Prefix for operation exports.
@@ -85,6 +86,43 @@ npx sdksmith --input api --output src/generated --bundle openapi.json
 ```
 
 `--bundle` writes the joined document as JSON, for consumers that want one file.
+
+## Overlays
+
+`--overlay <file>` applies an [Overlay](https://spec.openapis.org/overlay/latest.html) document to the input before anything reads it: generation, `--bundle`, `lint`, `diff` and `test`. One document can then be shaped for each audience, such as a public SDK without the admin operations:
+
+```yaml
+# public.overlay.yaml
+overlay: 1.2.0
+info:
+  title: The public API
+  version: 1.0.0
+actions:
+  - target: $.paths.*[?@.tags[?@ == 'admin']]
+    remove: true
+  - target: $.info
+    update:
+      description: The public part of the Shop API.
+```
+
+```sh
+npx sdksmith --input api --overlay public.overlay.yaml --output sdk/public --include-client
+```
+
+- Repeat the flag to apply several overlays in order, or list them as `overlays` in the config file. Flags replace the config's list.
+- Overlay 1.0, 1.1 and 1.2 are read: `update`, `remove`, `copy` and reusable actions. `extends` is not; the overlay applies to the `--input`.
+- An action whose target selects nothing changes nothing, as the specification says. It is reported as a warning, `overlay.noEffect`. With `--fail-on-warning` that fails generation, `lint` and `diff`, and stops `test` before it runs.
+- `diff` applies overlays to `--input` only. `--base` is compared as given, so compare with a bundle that was written with the same overlays.
+- An overlay file kept in an input directory is not joined into the document.
+- Overlays need `json-p3`, an optional peer dependency, for JSONPath (RFC 9535): `npm install -D json-p3`.
+
+In code, `applyOverlay` of `sdksmith/overlays` does the same with documents that are already parsed:
+
+```ts
+import { applyOverlay } from "sdksmith/overlays";
+
+const { document, warnings } = await applyOverlay(openApiDocument, overlayDocument);
+```
 
 ## Config File
 
@@ -927,6 +965,7 @@ OpenAPI document surfaces:
 | Outbound client SDK (`includeClient`) | exact/metadata-only | Opt-in `api/client.ts`; only `application/json` request/response bodies are serialized/parsed automatically. Retries are opt-in. |
 | Server (`includeServer`) | exact/metadata-only | Opt-in `api/server.ts`; enforces `security` through verifiers, JSON and form bodies; examples are synthesized best-effort where the document has none. |
 | Server verifiers (`includeServerAuth`) | exact | Opt-in `api/server-auth.ts`; API keys, basic, signed cookies, JWTs and Standard Webhooks signatures. Not mutual TLS. |
+| Overlays (`--overlay`) | exact | Overlay 1.0 to 1.2 with RFC 9535 JSONPath, through the optional `json-p3`. `extends` is not read. |
 | MCP OAuth (`includeMcpOauth`) | exact | Opt-in `api/mcp-oauth.ts`; authorization code with PKCE S256 for public clients, stateless dynamic registration. |
 | MCP server (`includeMcp`, `includeMcpWorker`) | exact/metadata-only | Opt-in `api/mcp.ts` and `api/mcp-worker.ts`; one tool per operation with flat arguments and documented output schemas, calls go through the generated client (JSON bodies only); MCP `2026-07-28`, plus the 2025 revisions without sessions, over stateless Streamable HTTP. |
 
