@@ -12,6 +12,7 @@ This project follows semantic versioning. Patch releases contain compatible bug 
 - New optional peer dependency `json-p3`, only for overlays.
 - The generated client takes `retry`, in the config or for one call: it then sends a request again after a `429`, `502`, `503` or `504` or no response, waits as `Retry-After` says, and repeats only what is safe to repeat. An operation that declares an `Idempotency-Key` header gets one key for all its attempts. Without `retry` nothing changes. See [Retries](README.md#retries).
 - `api/server-auth.ts` has `verifyWebhook` and `webhookVerifier`, which check a delivery signed as Standard Webhooks says, its timestamp included.
+- `includeClientIndex` (`--include-client-index`) emits `api/client.md`: one line for each function of the client, for a coding agent to find and call. See [An index of the client for coding agents](README.md#an-index-of-the-client-for-coding-agents).
 - Operation metadata has `idempotencyKey: true` for an operation that declares an `Idempotency-Key` header.
 
 ### Fixed

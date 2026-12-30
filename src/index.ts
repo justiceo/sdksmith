@@ -1,5 +1,6 @@
 import { convertClientFunctions } from "./client.js";
 import { clientHelperCode } from "./client-helper.js";
+import { clientIndex } from "./client-index.js";
 import { convertReusableComponents, metadataExpression } from "./components.js";
 import {
   type ConvertOpenApiToZodOptions,
@@ -205,11 +206,27 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
   }
   // The MCP server calls the API through the generated client, so it brings the client along.
   const includeMcp = resolved.includeMcp || resolved.includeMcpWorker;
-  const includeClient = resolved.includeClient || includeMcp;
+  const includeClient = resolved.includeClient || includeMcp || resolved.includeClientIndex;
   const mcp = includeMcp
     ? convertMcpFunctions(operations, documentObject, { options: resolved, diagnostics })
     : undefined;
   const mcpLines = () => [...mcpHelperCode(), ...(mcp?.lines ?? [])];
+  const clientFunctions = includeClient
+    ? convertClientFunctions(operations, { options: resolved, diagnostics })
+    : undefined;
+  const clientIndexOutput = (path: string, modules: { client: string; schema: string }): GeneratedOutput[] =>
+    clientFunctions && resolved.includeClientIndex
+      ? [
+          {
+            path,
+            contents: clientIndex(
+              clientFunctions.functions,
+              { document: documentObject, names, options: resolved },
+              modules,
+            ),
+          },
+        ]
+      : [];
 
   const serverShared = { components: asRecord(documentObject?.components) ?? {}, schemas, options: resolved };
 
@@ -226,8 +243,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
       lines.push(...convertServerFunctions(operations, serverShared).lines);
     }
 
-    if (includeClient) {
-      const clientFunctions = convertClientFunctions(operations, { options: resolved, diagnostics });
+    if (clientFunctions) {
       lines.push("");
       lines.push(...clientHelperCode(resolved.clientValidation, hasStreams));
       lines.push(...clientFunctions.lines);
@@ -251,6 +267,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     const directoryEnd = resolved.outputFileName.lastIndexOf("/") + 1;
     const outputDirectory = resolved.outputFileName.slice(0, directoryEnd);
     const module = `./${resolved.outputFileName.slice(directoryEnd).replace(/\.[cm]?tsx?$/, "")}`;
+    singleFileOutputs.push(...clientIndexOutput(`${outputDirectory}client.md`, { client: module, schema: module }));
     if (includeServer && resolved.includeServerAuth) {
       singleFileOutputs.push({
         path: `${outputDirectory}server-auth.ts`,
@@ -340,8 +357,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     }
   }
 
-  if (includeClient) {
-    const clientFunctions = convertClientFunctions(operations, { options: resolved, diagnostics });
+  if (clientFunctions) {
     const clientBodyLines = [...clientHelperCode(resolved.clientValidation, hasStreams), ...clientFunctions.lines];
     const typesOnly = resolved.clientValidation === "none" ? "type " : "";
     const clientLines = [`import ${typesOnly}* as z from "zod";`];
@@ -350,6 +366,7 @@ export function convertOpenApiToZod(document: unknown, options: ConvertOpenApiTo
     }
     clientLines.push(...clientBodyLines);
     outputs.push({ path: "api/client.ts", contents: generatedFile(clientLines) });
+    outputs.push(...clientIndexOutput("api/client.md", { client: "./client", schema: "./schema" }));
   }
 
   if (includeMcp) {

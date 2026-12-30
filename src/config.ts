@@ -61,6 +61,7 @@ const configKeys: Record<keyof SdksmithConfig, true> = {
   includeInferredTypes: true,
   includeRouteMap: true,
   includeClient: true,
+  includeClientIndex: true,
   includeServer: true,
   includeServerExamples: true,
   includeMcp: true,

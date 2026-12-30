@@ -1,3 +1,4 @@
+import type { ClientFunction } from "./client-index.js";
 import type { ResolvedOptions } from "./core.js";
 import type { ConversionDiagnostic } from "./diagnostics.js";
 import { literalObjectExpression, objectExpression, operationBaseName, pureExpression, uniqueName } from "./emit.js";
@@ -8,6 +9,8 @@ const runtimeExportNames = ["createClient", "createServer", "accept", "skip", "r
 
 export interface ClientFunctionsResult {
   lines: string[];
+  /** Each operation's function, by the name it is exported under. */
+  functions: ClientFunction[];
 }
 
 export function convertClientFunctions(
@@ -56,7 +59,7 @@ export function convertClientFunctions(
   lines.push("  };");
   lines.push("}");
 
-  return { lines };
+  return { lines, functions: entries.map(({ fnName, entry }) => ({ name: fnName, entry })) };
 }
 
 function clientMetadataExpression(entry: OperationEntry): string {

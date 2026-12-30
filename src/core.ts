@@ -11,6 +11,8 @@ export interface ConvertOpenApiToZodOptions {
   includeInferredTypes?: boolean;
   includeRouteMap?: boolean;
   includeClient?: boolean;
+  /** Emit api/client.md: the client's functions, one line each, for a coding agent to find and call. Implies includeClient. */
+  includeClientIndex?: boolean;
   includeServer?: boolean;
   /** With includeServer: emit an example request and response per operation, for inject() and mock. Default true. */
   includeServerExamples?: boolean;
@@ -140,6 +142,7 @@ export function resolveOptions(options: ConvertOpenApiToZodOptions): ResolvedOpt
     includeInferredTypes: options.includeInferredTypes ?? true,
     includeRouteMap: options.includeRouteMap ?? true,
     includeClient: options.includeClient ?? false,
+    includeClientIndex: options.includeClientIndex ?? false,
     includeServer: options.includeServer ?? false,
     includeServerExamples: options.includeServerExamples ?? true,
     includeMcp: options.includeMcp ?? false,

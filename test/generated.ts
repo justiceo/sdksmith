@@ -46,7 +46,7 @@ export async function compileGenerated(document: unknown, options: ConvertOpenAp
         "--moduleResolution",
         "bundler",
         join(dir, "usage.ts"),
-        ...outputs.map((o) => join(dir, o.path)),
+        ...outputs.filter((o) => o.path.endsWith(".ts")).map((o) => join(dir, o.path)),
       ],
       { stdout: "pipe" },
     );

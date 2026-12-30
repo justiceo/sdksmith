@@ -62,6 +62,7 @@ Options:
   --no-types                  Skip inferred schema type exports.
   --no-route-map              Skip the aggregate routes export.
   --include-client            Emit a typed fetch-based client SDK (api/client.ts).
+  --include-client-index      Emit an index of the client's functions for coding agents (api/client.md; implies the client).
   --include-server            Emit a typed server stub with handler registration and test helpers (api/server.ts).
   --no-server-examples        With --include-server: leave out the per-operation examples (and so inject() and mock).
   --include-server-auth       Emit verifiers for API keys, basic, cookies and JWTs (api/server-auth.ts; implies the server).
@@ -190,6 +191,9 @@ function parseArgs(argv: string[]): ParsedCli {
         break;
       case "--include-client":
         convert.includeClient = true;
+        break;
+      case "--include-client-index":
+        convert.includeClientIndex = true;
         break;
       case "--include-server":
         convert.includeServer = true;

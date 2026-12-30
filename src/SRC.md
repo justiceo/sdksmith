@@ -69,6 +69,10 @@ ownership and testability, not a change in generation strategy.
     through the generated `clientRequest`). Emitted into generated output, not executed by the
     converter.
 
+- `client-index.ts`
+  - Emits `api/client.md` (`includeClientIndex`): the client's functions, one line each, from the operations
+    and the document as written. Types are summarized here and never parsed back, so keep them short.
+
 - `mcp.ts`
   - Emits the per-document part of `api/mcp.ts` (`mcpTools`, `mcpServerInfo`,
     `mcpDefaultBaseUrl`, `createMcpServer()`) and the `api/mcp-worker.ts` Workers entry point.

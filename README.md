@@ -47,6 +47,7 @@ Useful flags:
 --no-security-validators    Skip security credential validators.
 --no-metadata               Skip document metadata export.
 --include-client            Emit a typed fetch-based client SDK (api/client.ts).
+--include-client-index      Emit an index of the client's functions for coding agents (api/client.md; implies the client).
 --include-server            Emit a typed server stub with handler registration and test helpers (api/server.ts).
 --include-server-auth       Emit verifiers for API keys, basic, cookies and JWTs (api/server-auth.ts; implies the server).
 --include-mcp               Emit an MCP server exposing each operation as a tool (api/mcp.ts; implies the client).
@@ -485,6 +486,19 @@ await api.reportGet({ params: { id } }, { retry: 0 }); // this call once
 - The wait doubles from `delay` up to `maxDelay`, and part of it is random. A `Retry-After` header is waited for instead, and a longer one than `maxDelay` ends the retries with that response.
 - `onRequest` and `onResponse` run once, not once per attempt. Aborting the request's `signal` ends the wait.
 
+### An index of the client for coding agents
+
+Pass `includeClientIndex: true` (or `--include-client-index`) to also emit `api/client.md`: how to call the client, and one line for each of its functions with its input, request, result, errors and credentials.
+
+```md
+## pets
+
+- `listPets({ query?: { limit?: number, status?: ("available" | "sold")[] } })`: GET /pets. List pets. Returns `Pet[]`. Errors: default `Problem`.
+- `createPet({ body: { name: string, kind?: "cat" | "dog" } })`: POST /pets. Add a pet. Returns `Pet`. Errors: 422 `object`. Auth: oauth (pets:write).
+```
+
+A coding agent that reads it can find the function for a task and call the typed client, without reading the OpenAPI document or the generated code. Point the agent at it from your `AGENTS.md` or `CLAUDE.md`. The types are a summary: objects are written out one level deep, and long lists of optional fields are cut short. The exact types are those of the client. In single-file mode it is `client.md`, beside the output file.
+
 ### Streaming responses
 
 For responses with `itemSchema`, the client returns an `AsyncIterable` in `result.data` (directly with `throwOnError: true`). The server handler can return an async generator. For example, with an operation named `events` whose event `data` contains a JSON object:
@@ -815,6 +829,7 @@ Exact output depends on the OpenAPI document and selected options. Component nam
 | `includeInferredTypes` | `true` |
 | `includeRouteMap` | `true` |
 | `includeClient` | `false` |
+| `includeClientIndex` | `false` (implies `includeClient`) |
 | `includeServer` | `false` (requires `includeRouteMap`) |
 | `includeServerAuth` | `false` (implies `includeServer`) |
 | `includeMcp` | `false` (implies `includeClient`) |
@@ -962,7 +977,7 @@ OpenAPI document surfaces:
 | Security schemes | exact/metadata-only | Credential shape validators are generated; the server enforces requirements through your verifiers (see above). |
 | `info`, `servers`, `tags`, `externalDocs` | metadata-only | Metadata includes `$self`, server names, tag summary, parent and kind, and OAuth device flows under `securitySchemes`. Selecting a parent with `includeTags` includes its descendants. |
 | Deprecated operations/components | exact | Included by default; can be skipped with `includeDeprecated: false`. |
-| Outbound client SDK (`includeClient`) | exact/metadata-only | Opt-in `api/client.ts`; only `application/json` request/response bodies are serialized/parsed automatically. Retries are opt-in. |
+| Outbound client SDK (`includeClient`) | exact/metadata-only | Opt-in `api/client.ts`; only `application/json` request/response bodies are serialized/parsed automatically. Retries are opt-in. `includeClientIndex` adds `api/client.md`. |
 | Server (`includeServer`) | exact/metadata-only | Opt-in `api/server.ts`; enforces `security` through verifiers, JSON and form bodies; examples are synthesized best-effort where the document has none. |
 | Server verifiers (`includeServerAuth`) | exact | Opt-in `api/server-auth.ts`; API keys, basic, signed cookies, JWTs and Standard Webhooks signatures. Not mutual TLS. |
 | Overlays (`--overlay`) | exact | Overlay 1.0 to 1.2 with RFC 9535 JSONPath, through the optional `json-p3`. `extends` is not read. |
