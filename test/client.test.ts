@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { convertOpenApiToZod } from "../src/index.js";
 import { loadOpenApiDocument } from "../src/loader.js";
-import { generated } from "./generated.js";
+import { compileGenerated, generated } from "./generated.js";
 
 type LooseClient = Record<string, (input?: unknown) => Promise<unknown>>;
 interface GeneratedClientModule {
@@ -199,6 +199,30 @@ describe("generated client SDK (runtime)", () => {
     expect((error as InstanceType<typeof ClientError>).status).toBe(404);
     expect((error as InstanceType<typeof ClientError>).operationId).toBe("getUser");
     expect((error as InstanceType<typeof ClientError>).error).toEqual({ message: "nope" });
+  });
+
+  it("types a call as a ClientResult, and as the data only when throwOnError is true", async () => {
+    const document = await loadOpenApiDocument(join("test", "fixtures", "operations", "openapi.yaml"));
+    await compileGenerated(
+      document,
+      { includeClient: true },
+      `import { createClient, getUser } from "./api/client";
+const config = { baseUrl: "https://api.example.test" };
+const input = { params: { userId: "1" } };
+const result = await createClient(config).getUser(input);
+if (result.success) {
+  result.data.email satisfies string;
+} else {
+  result.error?.message satisfies string | undefined;
+}
+const off = await getUser({ ...config, throwOnError: false }, input);
+off.success satisfies boolean;
+const user: { email: string } = await createClient({ ...config, throwOnError: true }).getUser(input);
+const either = await createClient(config as { baseUrl: string; throwOnError?: boolean }).getUser(input);
+// @ts-expect-error With throwOnError a boolean, the call may have returned the data.
+either.success;
+`,
+    );
   });
 
   it("validates nothing without validation, and still tells success from failure", async () => {

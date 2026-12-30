@@ -63,9 +63,11 @@ export type ClientErrorData<Responses> = Responses extends Record<string, unknow
 /** What a call resolves to: the data when throwOnError is true, a ClientResult when it is false or unset. */
 export type ClientReturn<C, T, E> = C extends { throwOnError: true }
   ? T
-  : C extends { throwOnError?: false | undefined }
-    ? ClientResult<T, E>
-    : T | ClientResult<T, E>;
+  : "throwOnError" extends keyof C
+    ? C extends { throwOnError?: false | undefined }
+      ? ClientResult<T, E>
+      : T | ClientResult<T, E>
+    : ClientResult<T, E>;
 export type ClientOperationShape = {
   operationId?: string;
   method: string;

@@ -14,6 +14,10 @@ This project follows semantic versioning. Patch releases contain compatible bug 
 - `api/server-auth.ts` has `verifyWebhook` and `webhookVerifier`, which check a delivery signed as Standard Webhooks says, its timestamp included.
 - Operation metadata has `idempotencyKey: true` for an operation that declares an `Idempotency-Key` header.
 
+### Fixed
+
+- A call of a client whose config leaves `throwOnError` out is typed as a `ClientResult` again. It was typed as the data or a `ClientResult`, so `result.success` did not compile.
+
 ## 0.13.0
 
 ### Added
