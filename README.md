@@ -596,11 +596,13 @@ const security = {
 | `basicVerifier(find)` | Decodes the username and password, and hands them to `find`. |
 | `cookieVerifier({ secret, find })` | A cookie from `signCookie`: its signature, name and expiry. |
 | `jwtVerifier(options, find?)` | A JWT's signature, `iss`, `aud`, `exp` (required) and `nbf`. RS, PS, ES256, ES384 and EdDSA keys from `jwksUrl`, or HS256 with `secret`. Without `find`, the principal is the claims. |
+| `webhookVerifier({ secret, tolerance? })` | A delivery signed as [Standard Webhooks](https://www.standardwebhooks.com) says, for an operation whose scheme is its `webhook-signature` header. The principal is `{ id, timestamp }`. It needs the body as received: with a body that your framework parsed, pass `rawBody` or `bodyBytes` to `server.handle()`. |
 
 | Function | Does |
 | --- | --- |
 | `signCookie({ name, value, secret, maxAge })`, `verifyCookie({ name, cookie, secret })` | Sign a value and its expiry for `Set-Cookie`, and read it back. The value is signed, not encrypted. |
-| `verifySignature({ payload, signature, secret, encoding? })` | Checks a webhook's HMAC-SHA256, in hex or base64. Checking a timestamp against replays is up to you. |
+| `verifyWebhook({ headers, payload, secret, tolerance? })` | Checks a Standard Webhooks delivery: the `webhook-id`, `webhook-timestamp` and `webhook-signature` headers against the body as received, with a `whsec_...` secret. Returns `{ id, timestamp }`, or `undefined` for a wrong signature or a timestamp more than `tolerance` seconds (default 300) from now. |
+| `verifySignature({ payload, signature, secret, encoding? })` | Checks any other webhook's HMAC-SHA256, in hex or base64. Checking a timestamp against replays is up to you. |
 | `jwtReader(options)`, `jwtScopes(claims)` | Check a JWT outside a verifier (a WebSocket, say), and read its `scope` or `scp`. |
 | `constantTimeEqual(a, b)`, `hashKey(key)`, `decodeBasic(credential)` | The smaller pieces. `hashKey` is for random keys, not for passwords. |
 
@@ -608,6 +610,7 @@ const security = {
 - `audience` is required, since a token that the same issuer made for another API is otherwise accepted. `audience: false` allows that, for issuers that set none.
 - JWT keys are cached for 10 minutes, and fetched again, at most every 30 seconds, for a token that names an unknown one. While the issuer can't be reached, the last keys keep working; without any, the request is a `500`.
 - Cookies are sent by browsers on requests other sites cause too. Set `SameSite=Lax` (and `HttpOnly; Secure`) on a session cookie.
+- Webhook senders repeat deliveries. Remember the `id` that `verifyWebhook` returns to act on each one once. Several secrets may be given while one is being replaced.
 
 ### Handler types and test helpers
 
@@ -909,7 +912,7 @@ OpenAPI document surfaces:
 | External `$ref` | unsupported | No filesystem or network reference loading. |
 | `paths` and operations | exact | Generates operation exports and optional aggregate `routes`. |
 | Local path item `$ref` and `components.pathItems` | exact | Conversion, filters, lint and diff follow chains. Fields at the use site take precedence. |
-| `webhooks` | helper-backed | The router exports `webhooks` and `await parseWebhook(name, request)`. Check the signature first and pass an unread request (or parsed body). Check `result.success` for typed parts or `result.error`. Path filters preserve webhooks and their dependencies. |
+| `webhooks` | helper-backed | The router exports `webhooks` and `await parseWebhook(name, request)`. Check the signature first (`verifyWebhook` of `api/server-auth.ts` does, for Standard Webhooks) and pass an unread request (or parsed body). Check `result.success` for typed parts or `result.error`. Path filters preserve webhooks and their dependencies. |
 | `query`, `additionalOperations` | exact | QUERY and extra HTTP methods work in filters, lint, diff, router, client, server and MCP. Extra methods preserve their spelling on the wire. Fetch runtimes may restrict some methods. |
 | `in: querystring` | helper-backed | Use `query` for the entire value. Supports form-encoded fields and percent-encoded JSON via `content`. JSON queries use the raw URL when available, even if a framework also supplies parsed keys. Cannot be combined with individual query parameters. |
 | `components.mediaTypes` | exact | Local media references resolve before media selection. |
@@ -923,7 +926,7 @@ OpenAPI document surfaces:
 | Deprecated operations/components | exact | Included by default; can be skipped with `includeDeprecated: false`. |
 | Outbound client SDK (`includeClient`) | exact/metadata-only | Opt-in `api/client.ts`; only `application/json` request/response bodies are serialized/parsed automatically. Retries are opt-in. |
 | Server (`includeServer`) | exact/metadata-only | Opt-in `api/server.ts`; enforces `security` through verifiers, JSON and form bodies; examples are synthesized best-effort where the document has none. |
-| Server verifiers (`includeServerAuth`) | exact | Opt-in `api/server-auth.ts`; API keys, basic, signed cookies and JWTs. Not mutual TLS. |
+| Server verifiers (`includeServerAuth`) | exact | Opt-in `api/server-auth.ts`; API keys, basic, signed cookies, JWTs and Standard Webhooks signatures. Not mutual TLS. |
 | MCP OAuth (`includeMcpOauth`) | exact | Opt-in `api/mcp-oauth.ts`; authorization code with PKCE S256 for public clients, stateless dynamic registration. |
 | MCP server (`includeMcp`, `includeMcpWorker`) | exact/metadata-only | Opt-in `api/mcp.ts` and `api/mcp-worker.ts`; one tool per operation with flat arguments and documented output schemas, calls go through the generated client (JSON bodies only); MCP `2026-07-28`, plus the 2025 revisions without sessions, over stateless Streamable HTTP. |
 

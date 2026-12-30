@@ -18,6 +18,11 @@ interface CookieOptions {
   secret: string | string[];
   now?: () => number;
 }
+interface WebhookOptions {
+  secret: string | string[];
+  tolerance?: number;
+  now?: () => number;
+}
 interface AuthModule {
   credentialVerifier(find: (credential: string) => unknown): Verifier;
   apiKeyVerifier(keys: { key: string; principal: unknown; scopes?: string[] }[]): Verifier;
@@ -37,6 +42,10 @@ interface AuthModule {
     secret: string | string[];
     encoding?: "hex" | "base64";
   }): Promise<boolean>;
+  verifyWebhook(
+    options: WebhookOptions & { headers: Headers | Record<string, unknown>; payload: string | Uint8Array },
+  ): Promise<{ id: string; timestamp: number } | undefined>;
+  webhookVerifier(options: WebhookOptions): Verifier;
   constantTimeEqual(left: string, right: string): Promise<boolean>;
   hashKey(key: string): Promise<string>;
   decodeBasic(credential: string): { username: string; password: string } | undefined;
@@ -73,7 +82,7 @@ describe("api/server-auth.ts", () => {
 
   it("gives handlers the principals its verifiers accept, by type", async () => {
     const usage = `import { accept, createServer, skip, type ServerHandlers, type ServerSecurity } from "./api/server";
-import { apiKeyVerifier, cookieVerifier, credentialVerifier, hashKey, jwtScopes, jwtVerifier, verifySignature } from "./api/server-auth";
+import { apiKeyVerifier, cookieVerifier, credentialVerifier, hashKey, jwtScopes, jwtVerifier, verifySignature, verifyWebhook, webhookVerifier } from "./api/server-auth";
 type App = { user(id: string): Promise<{ id: string } | undefined> };
 const security = {
   bearer: jwtVerifier({ issuer: "i", audience: "a", jwksUrl: "https://i/jwks" }, async (claims, { app }) => {
@@ -104,6 +113,16 @@ const other = {
 export const others: Partial<ServerHandlers<App, typeof other>> = {
   itemGet: ({ itemId }, { auth }) => ({ id: itemId, name: "bearer" in auth ? auth.bearer.sub ?? "" : auth.session.service }),
 };
+const hooks = { ...other, signature: webhookVerifier({ secret: "whsec_c2VjcmV0" }) } satisfies ServerSecurity<App>;
+export const hooked: Partial<ServerHandlers<App, typeof hooks>> = {
+  paymentHook: (_input, { principal, reply }) => {
+    const id: string = principal.id;
+    // @ts-expect-error a delivery has an id and a timestamp, and nothing else
+    void [id, principal.provider];
+    return reply(204);
+  },
+};
+export const delivered: Promise<{ id: string; timestamp: number } | undefined> = verifyWebhook({ headers: new Headers(), payload: "", secret: "whsec_c2VjcmV0" });
 // @ts-expect-error a JWT is checked with one kind of key or the other
 jwtVerifier({ issuer: "i", audience: "a" });
 createServer({ security: false });
@@ -194,6 +213,97 @@ describe("verifiers for keys and passwords", () => {
     for (const malformed of ["", "zz", "abc", hmac(secret).digest("hex").slice(2)]) {
       expect(await auth.verifySignature({ payload, signature: malformed, secret })).toBe(false);
     }
+  });
+});
+
+describe("Standard Webhooks", () => {
+  // The known answers of the reference library's tests (standard-webhooks/libraries/javascript).
+  const secret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+  const id = "msg_p5jXN8AQM9LWM0D4loKWxJek";
+  const sentAt = 1614265330;
+  const payload = '{"test": 2432232314}';
+  const signature = "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=";
+  const now = () => sentAt * 1000;
+  const headers = { "webhook-id": id, "webhook-timestamp": String(sentAt), "webhook-signature": signature };
+  const delivery = { id, timestamp: sentAt };
+  const sign = (key: string, body: string | Uint8Array = payload, at: number | string = sentAt) =>
+    `v1,${createHmac("sha256", Buffer.from(key.replace("whsec_", ""), "base64"))
+      .update(`${id}.${at}.`)
+      .update(body)
+      .digest("base64")}`;
+
+  it("accepts the reference library's signatures, of text and of bytes", async () => {
+    expect(sign(secret)).toBe(signature);
+    expect(await auth.verifyWebhook({ headers, payload, secret, now })).toEqual(delivery);
+    expect(await auth.verifyWebhook({ headers, payload, secret: secret.slice(6), now })).toEqual(delivery);
+
+    const bytes = Uint8Array.from({ length: 256 }, (_, index) => index);
+    const binary = { ...headers, "webhook-signature": "v1,sEcZ042G8Crqgxbybb3y0eDxQR3TcfYsk11I1XULhSI=" };
+    expect(await auth.verifyWebhook({ headers: binary, payload: bytes, secret, now })).toEqual(delivery);
+  });
+
+  it("reads the headers of a Request, and of a record in any case", async () => {
+    expect(await auth.verifyWebhook({ headers: new Headers(headers), payload, secret, now })).toEqual(delivery);
+    const titled = { "Webhook-Id": id, "Webhook-Timestamp": String(sentAt), "Webhook-Signature": signature };
+    expect(await auth.verifyWebhook({ headers: titled, payload, secret, now })).toEqual(delivery);
+  });
+
+  it("accepts any one of several signatures, and any one of several secrets", async () => {
+    const other = "whsec_b2xkLXNlY3JldC1vbGQtc2VjcmV0LW9sZA==";
+    const many = ["v1", "v1,not-base64!", "v2a,AAAA", sign(other), signature].join(" ");
+    const rotated = { ...headers, "webhook-signature": many };
+    expect(await auth.verifyWebhook({ headers: rotated, payload, secret, now })).toEqual(delivery);
+    expect(await auth.verifyWebhook({ headers, payload, secret: [other, secret], now })).toEqual(delivery);
+    expect(await auth.verifyWebhook({ headers, payload, secret: other, now })).toBeUndefined();
+  });
+
+  it("refuses a body that was changed, another version's signature, and missing headers", async () => {
+    expect(await auth.verifyWebhook({ headers, payload: `${payload} `, secret, now })).toBeUndefined();
+    const renamed = { ...headers, "webhook-id": "msg_other" };
+    expect(await auth.verifyWebhook({ headers: renamed, payload, secret, now })).toBeUndefined();
+    const version = { ...headers, "webhook-signature": signature.replace("v1,", "v2,") };
+    expect(await auth.verifyWebhook({ headers: version, payload, secret, now })).toBeUndefined();
+    for (const name of Object.keys(headers)) {
+      const partial = { ...headers, [name]: undefined };
+      expect(await auth.verifyWebhook({ headers: partial, payload, secret, now })).toBeUndefined();
+    }
+  });
+
+  it("refuses a timestamp too far from now, in the past or the future", async () => {
+    const at = (seconds: number) => () => (sentAt + seconds) * 1000;
+    expect(await auth.verifyWebhook({ headers, payload, secret, now: at(300) })).toEqual(delivery);
+    expect(await auth.verifyWebhook({ headers, payload, secret, now: at(301) })).toBeUndefined();
+    expect(await auth.verifyWebhook({ headers, payload, secret, now: at(-301) })).toBeUndefined();
+    expect(await auth.verifyWebhook({ headers, payload, secret, now: at(3600), tolerance: 3600 })).toEqual(delivery);
+    // A timestamp that was signed, but is not one.
+    const odd = { ...headers, "webhook-timestamp": "1e9", "webhook-signature": sign(secret, payload, "1e9") };
+    expect(await auth.verifyWebhook({ headers: odd, payload, secret, now: () => 1e12 })).toBeUndefined();
+  });
+
+  it("stops on a secret that is not a key", async () => {
+    await expect(auth.verifyWebhook({ headers, payload, secret: "whsec_", now })).rejects.toThrow("base64");
+    await expect(auth.verifyWebhook({ headers, payload, secret: "", now })).rejects.toThrow("missing or empty");
+    expect(() => auth.webhookVerifier({ secret: "not base64!" })).toThrow("base64");
+    expect(() => auth.webhookVerifier({ secret: [] })).toThrow("missing or empty");
+  });
+
+  it("is a verifier for the scheme of the signature header", async () => {
+    const verify = auth.webhookVerifier({ secret, now });
+    const args = (rawHeaders: Record<string, string | undefined>, body: object) => ({
+      credential: rawHeaders["webhook-signature"],
+      request: { rawHeaders, ...body },
+    });
+    const accepted = { verdict: "accept", principal: delivery, scopes: [] };
+    expect(await verify(args(headers, { bodyBytes: new TextEncoder().encode(payload) }))).toEqual(accepted);
+    expect(await verify(args(headers, { rawBody: payload }))).toEqual(accepted);
+    expect(await verify(args(headers, { rawBody: "{}" }))).toEqual(rejected);
+    // A body that the framework parsed, and did not keep, can't be checked: not even against a signature of no body.
+    expect(await verify(args(headers, {}))).toEqual(rejected);
+    const empty = { ...headers, "webhook-signature": sign(secret, "") };
+    expect(await verify(args(empty, { rawBody: "" }))).toEqual(accepted);
+    expect(await verify(args(empty, {}))).toEqual(rejected);
+    const { "webhook-signature": _signature, ...unsigned } = headers;
+    expect(await verify(args(unsigned, { rawBody: payload }))).toEqual({ verdict: "skip" });
   });
 });
 
