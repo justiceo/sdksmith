@@ -35,6 +35,8 @@ export interface OperationEntry {
   streamOnly: boolean;
   /** Emitted query/path serialization metadata, when any parameter has explicit serialization. */
   serialization?: string;
+  /** Whether the operation declares an Idempotency-Key header, which makes any method safe to send again. */
+  idempotencyKey: boolean;
   input: InputPlan;
 }
 
@@ -103,6 +105,9 @@ export function convertOperations(
       const responses = convertOperationResponses(operation, operationPath, shared);
       const security = operation.security !== undefined ? operation.security : (globalSecurity ?? []);
       validateSecurityRequirements(security, `${operationPath}/security`, shared);
+      const idempotencyKey = parameters.some(
+        ({ location, name }) => location === "headers" && name === "idempotency-key",
+      );
       const input = inputPlan(
         parameterNames(parameters, "params"),
         parameterNames(parameters, "query"),
@@ -123,6 +128,7 @@ export function convertOperations(
         security: Array.isArray(security) ? security : [],
         statuses: Object.keys(asRecord(operation.responses) ?? {}).filter(isResponseStatus),
         serialization,
+        idempotencyKey,
         input,
       });
       const tags = Array.isArray(operation.tags)
@@ -151,6 +157,9 @@ export function convertOperations(
       }
       if (shared.options.includeDefaultValues || !Array.isArray(security) || security.length > 0) {
         operationProperties.security = literalObjectExpression(security, 0);
+      }
+      if (idempotencyKey) {
+        operationProperties.idempotencyKey = "true";
       }
       operationProperties.request = request;
       operationProperties.responses = responses;

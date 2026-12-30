@@ -68,6 +68,9 @@ function clientMetadataExpression(entry: OperationEntry): string {
   if (entry.security.length > 0) {
     properties.security = literalObjectExpression(entry.security, 0);
   }
+  if (entry.idempotencyKey) {
+    properties.idempotencyKey = "true";
+  }
   properties.request = entry.serialization ? `{ serialization: ${entry.serialization} }` : "{}";
   if (entry.streams) {
     properties.streams = literalObjectExpression(entry.streams, 0);

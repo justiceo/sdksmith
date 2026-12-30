@@ -4,6 +4,8 @@ import * as z from "zod";
 import { ingestEventOperation } from "./operations";
 export type ClientHeaders = Record<string, string>;
 export type ClientTokenProvider = string | (() => string | Promise<string>);
+/** Up to `attempts` more sends. The first waits `delay` milliseconds (500), and each later one twice as long, up to `maxDelay` (30000). */
+export type ClientRetry = { attempts: number; delay?: number; maxDelay?: number };
 export type ClientRequestContext = {
   operation: ClientOperationShape;
   input: Record<string, unknown>;
@@ -21,6 +23,13 @@ export type ClientConfig = {
   credentials?: "include" | "omit" | "same-origin";
   /** Return the data on success and throw a ClientError otherwise, instead of returning a ClientResult. */
   throwOnError?: boolean;
+  /**
+   * Send a request again when it got a 429, 502, 503 or 504, or no response: a number of times, or a ClientRetry.
+   * Only what is safe to send twice: GET, HEAD, OPTIONS, PUT, DELETE and QUERY, and operations that take an
+   * Idempotency-Key header, which is then made up and sent with every attempt. A Retry-After is waited for; with
+   * one longer than `maxDelay`, the response is returned as it is. The hooks run once, not for each attempt.
+   */
+  retry?: number | ClientRetry;
   /** Runs before every request, with the operation (its operationId, security...) and its headers. */
   onRequest?: (context: ClientRequestContext) => void | Promise<void>;
   /** Runs after every response, before the result is returned or thrown. */
@@ -30,6 +39,8 @@ export type ClientOptions = {
   headers?: ClientHeaders;
   signal?: AbortSignal;
   bearerToken?: ClientTokenProvider;
+  /** For this call, instead of the config's `retry`; 0 sends once. */
+  retry?: number | ClientRetry;
 };
 export type ClientResultSuccess<T> = { success: true; status: number; response: Response; data: T };
 /** `error` is the body of a documented non-2xx response, when it matches its schema; `data` is the raw body. */
@@ -60,6 +71,8 @@ export type ClientOperationShape = {
   method: string;
   path: string;
   security?: readonly unknown[];
+  /** Whether the operation takes an Idempotency-Key header. */
+  idempotencyKey?: boolean;
   request: Record<string, unknown>;
   /** Response schemas; absent in a client generated without validation, which lists `statuses` instead. */
   responses?: Record<string, unknown>;
@@ -175,6 +188,60 @@ export function clientMatchResponse(responses: Record<string, unknown>, status: 
   return key === undefined ? undefined : { key, schema: responses[key] as Record<string, unknown> };
 }
 
+const clientRetryStatuses = [429, 502, 503, 504];
+
+// No attempts for a request that is not safe to send twice.
+function clientRetry(retry: number | ClientRetry | undefined, operation: ClientOperationShape): Required<ClientRetry> {
+  const { attempts, delay = 500, maxDelay = 30_000 } = typeof retry === "object" ? retry : { attempts: retry ?? 0 };
+  const repeatable = operation.idempotencyKey === true || /^(get|head|options|trace|put|delete|query)$/i.test(operation.method);
+  return { attempts: repeatable ? attempts : 0, delay, maxDelay };
+}
+
+// Milliseconds to wait after attempt number `attempt`: what Retry-After says (seconds, or a date), else a growing delay.
+function clientRetryDelay(retry: Required<ClientRetry>, attempt: number, response: Response | undefined): number {
+  const after = response?.headers.get("retry-after")?.trim();
+  if (after) {
+    const wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+    if (!Number.isNaN(wait)) return Math.max(0, wait);
+  }
+  // Half of the delay is random, so that clients that failed together do not come back together.
+  return Math.min(retry.maxDelay, retry.delay * 2 ** attempt) * (0.5 + Math.random() / 2);
+}
+
+function clientSleep(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", stop);
+      resolve();
+    }, milliseconds);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
+  });
+}
+
+// Sends, and sends again while the answer is one that another attempt may change.
+async function clientSend(send: () => Promise<Response>, retry: Required<ClientRetry>, signal: AbortSignal | undefined): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    const isLast = !(attempt < retry.attempts);
+    let response: Response | undefined;
+    try {
+      response = await send();
+    } catch (error) {
+      if (isLast || signal?.aborted) throw error;
+    }
+    if (response && (isLast || !clientRetryStatuses.includes(response.status))) return response;
+    const delay = clientRetryDelay(retry, attempt, response);
+    // A response that asks for a longer wait than the caller allows is the answer.
+    if (response && delay > retry.maxDelay) return response;
+    await response?.body?.cancel();
+    await clientSleep(delay, signal);
+  }
+}
+
 // Only a 2xx response whose body passes its schema is a success; a documented error carries its parsed body as `error`.
 function clientResult(operation: ClientOperationShape, response: Response, data: unknown): ClientResult<unknown> {
   const status = response.status;
@@ -206,6 +273,9 @@ export async function clientRequest<Op extends ClientOperationShape, T = ClientR
   const url = clientBuildUrl(config, operation, rawInput);
   const hasBody = rawInput.body !== undefined;
   const headers = await clientBuildHeaders(config, operation, rawInput, options, hasBody);
+  const retry = clientRetry(options?.retry ?? config.retry, operation);
+  // One key for every attempt, so that the server can tell a repeat from a new request.
+  if (retry.attempts > 0 && operation.idempotencyKey && !headers.has("idempotency-key")) headers.set("idempotency-key", crypto.randomUUID());
   const init: RequestInit = {
     method: /^(get|put|post|delete|options|head|patch|trace|query)$/.test(operation.method) ? operation.method.toUpperCase() : operation.method,
     body: hasBody ? JSON.stringify(rawInput.body) : undefined,
@@ -217,7 +287,7 @@ export async function clientRequest<Op extends ClientOperationShape, T = ClientR
   const headerRecord: Record<string, string> = {};
   context.headers.forEach((value, key) => { headerRecord[key] = value; });
   const fetchImpl = config.fetch ?? fetch;
-  const response = await fetchImpl(context.url, { ...context.init, headers: headerRecord });
+  const response = await clientSend(() => fetchImpl(context.url, { ...context.init, headers: headerRecord }), retry, context.init.signal ?? undefined);
   const contentType = response.headers.get("content-type") ?? "";
   let data: unknown;
   try {

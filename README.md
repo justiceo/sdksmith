@@ -431,6 +431,22 @@ A `ClientError` carries `status`, `operationId`, `response`, `data`, `error` and
 
 Pass `clientValidation: "none"` (or `--client-validation none`) for browser bundles: the client then imports the operations module for its types only, keeps a schema-free copy of each operation (method, path, security, statuses), and validates nothing. Responses are typed by their schemas' input shape, since no transform runs, and a field the server adds later can't break a deployed page. On a 126-operation API, importing one function cost 1.7 KB gzipped this way, against 72 KB with validation, most of that Zod itself and a custom format's dependency.
 
+### Retries
+
+The client sends each request once unless `retry` is set, in the config or for one call:
+
+```ts
+const api = createClient({ baseUrl, retry: 2 }); // up to two more attempts
+// The same, with the waits spelled out in milliseconds: retry: { attempts: 2, delay: 500, maxDelay: 30_000 }
+
+await api.reportGet({ params: { id } }, { retry: 0 }); // this call once
+```
+
+- A request is sent again after a `429`, `502`, `503` or `504`, and when there was no response at all. Other responses are returned as they are.
+- Only a request that is safe to repeat is sent again: a `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE` or `QUERY`, and any operation that declares an `Idempotency-Key` header. For such an operation the client makes a key and sends the same one with every attempt, unless the call passes its own. A `POST` without that header is never sent twice, not even after a `429`.
+- The wait doubles from `delay` up to `maxDelay`, and part of it is random. A `Retry-After` header is waited for instead, and a longer one than `maxDelay` ends the retries with that response.
+- `onRequest` and `onResponse` run once, not once per attempt. Aborting the request's `signal` ends the wait.
+
 ### Streaming responses
 
 For responses with `itemSchema`, the client returns an `AsyncIterable` in `result.data` (directly with `throwOnError: true`). The server handler can return an async generator. For example, with an operation named `events` whose event `data` contains a JSON object:
@@ -905,7 +921,7 @@ OpenAPI document surfaces:
 | Security schemes | exact/metadata-only | Credential shape validators are generated; the server enforces requirements through your verifiers (see above). |
 | `info`, `servers`, `tags`, `externalDocs` | metadata-only | Metadata includes `$self`, server names, tag summary, parent and kind, and OAuth device flows under `securitySchemes`. Selecting a parent with `includeTags` includes its descendants. |
 | Deprecated operations/components | exact | Included by default; can be skipped with `includeDeprecated: false`. |
-| Outbound client SDK (`includeClient`) | exact/metadata-only | Opt-in `api/client.ts`; only `application/json` request/response bodies are serialized/parsed automatically. |
+| Outbound client SDK (`includeClient`) | exact/metadata-only | Opt-in `api/client.ts`; only `application/json` request/response bodies are serialized/parsed automatically. Retries are opt-in. |
 | Server (`includeServer`) | exact/metadata-only | Opt-in `api/server.ts`; enforces `security` through verifiers, JSON and form bodies; examples are synthesized best-effort where the document has none. |
 | Server verifiers (`includeServerAuth`) | exact | Opt-in `api/server-auth.ts`; API keys, basic, signed cookies and JWTs. Not mutual TLS. |
 | MCP OAuth (`includeMcpOauth`) | exact | Opt-in `api/mcp-oauth.ts`; authorization code with PKCE S256 for public clients, stateless dynamic registration. |

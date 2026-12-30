@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from "bun:test";
+import { beforeAll, describe, expect, it, vi } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { convertOpenApiToZod } from "../src/index.js";
 import { loadOpenApiDocument } from "../src/loader.js";
+import { generated } from "./generated.js";
 
 type LooseClient = Record<string, (input?: unknown) => Promise<unknown>>;
 interface GeneratedClientModule {
@@ -224,3 +225,137 @@ const userId = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
+
+const retryDocument = {
+  openapi: "3.1.0",
+  info: { title: "Retry", version: "1.0.0" },
+  paths: {
+    "/things": {
+      get: { operationId: "listThings", responses: { 200: { description: "ok" }, 503: { description: "busy" } } },
+      post: { operationId: "createThing", responses: { 201: { description: "created" } } },
+    },
+    "/payments": {
+      post: {
+        operationId: "createPayment",
+        parameters: [{ name: "Idempotency-Key", in: "header", schema: { type: "string" } }],
+        responses: { 201: { description: "created" } },
+      },
+    },
+  },
+};
+
+type Call = (config: object, input?: object, options?: object) => Promise<{ success: boolean; status: number }>;
+type RetryClient = Record<"listThings" | "createThing" | "createPayment", Call>;
+
+/** A fetch that answers with each of `answers` in turn, and keeps what it was sent. */
+function answering(...answers: (Response | Error)[]) {
+  const sent: Record<string, string>[] = [];
+  const fetch = async (_url: string, init: RequestInit) => {
+    sent.push(init.headers as Record<string, string>);
+    const answer = answers[sent.length - 1] ?? new Response(null, { status: 500 });
+    if (answer instanceof Error) {
+      throw answer;
+    }
+    return answer;
+  };
+  return { sent, config: { baseUrl: "https://api.example.test", fetch, retry: { attempts: 2, delay: 1 } } };
+}
+
+function status(code: number, headers?: Record<string, string>): Response {
+  return new Response(null, { status: code, headers });
+}
+
+describe("generated client SDK (retries)", () => {
+  let client: RetryClient;
+  beforeAll(async () => {
+    client = await generated(retryDocument, { includeClient: true });
+  });
+
+  it("sends once unless told to retry", async () => {
+    const { sent, config } = answering(status(503), status(200));
+    const result = await client.listThings({ ...config, retry: undefined });
+    expect(result.status).toBe(503);
+    expect(sent).toHaveLength(1);
+
+    const second = answering(status(503), status(200));
+    expect((await client.listThings(second.config, {}, { retry: 0 })).status).toBe(503);
+  });
+
+  it("sends a request that is safe to repeat again after a 429, 502, 503 or 504, and after no response", async () => {
+    const { sent, config } = answering(status(503), new TypeError("fetch failed"), status(200));
+    const result = await client.listThings(config);
+    expect(result).toMatchObject({ success: true, status: 200 });
+    expect(sent).toHaveLength(3);
+
+    for (const code of [429, 502, 504]) {
+      const again = answering(status(code), status(200));
+      expect(
+        (await client.listThings({ ...again.config, retry: 1 }, {}, { retry: { attempts: 1, delay: 1 } })).status,
+      ).toBe(200);
+    }
+    const other = answering(status(500), status(200));
+    expect((await client.listThings(other.config)).status).toBe(500);
+    expect(other.sent).toHaveLength(1);
+  });
+
+  it("gives up after the attempts it was allowed", async () => {
+    const busy = answering(status(503), status(503), status(503), status(200));
+    expect((await client.listThings(busy.config)).status).toBe(503);
+    expect(busy.sent).toHaveLength(3);
+
+    const down = answering(new TypeError("one"), new TypeError("two"), new TypeError("three"));
+    await expect(client.listThings(down.config)).rejects.toThrow("three");
+  });
+
+  it("sends a POST again only when the operation takes an Idempotency-Key, with one key for every attempt", async () => {
+    const plain = answering(status(503), status(201));
+    expect((await client.createThing(plain.config)).status).toBe(503);
+    expect(plain.sent).toHaveLength(1);
+
+    const keyed = answering(status(503), status(503), status(201));
+    expect((await client.createPayment(keyed.config)).status).toBe(201);
+    const keys = keyed.sent.map((headers) => headers["idempotency-key"]);
+    expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(new Set(keys).size).toBe(1);
+
+    const own = answering(status(503), status(201));
+    await client.createPayment(own.config, { headers: { "idempotency-key": "mine" } });
+    expect(own.sent.map((headers) => headers["idempotency-key"])).toEqual(["mine", "mine"]);
+
+    const once = answering(status(201));
+    await client.createPayment({ ...once.config, retry: undefined });
+    expect(once.sent[0]).not.toHaveProperty("idempotency-key");
+  });
+
+  it("waits as long as Retry-After says, and returns the response when that is longer than maxDelay", async () => {
+    const soon = answering(status(429, { "retry-after": "0" }), status(200));
+    expect((await client.listThings({ ...soon.config, retry: { attempts: 1, delay: 60_000 } })).status).toBe(200);
+
+    const date = answering(status(429, { "retry-after": new Date(Date.now() - 1000).toUTCString() }), status(200));
+    expect((await client.listThings({ ...date.config, retry: { attempts: 1, delay: 60_000 } })).status).toBe(200);
+
+    const late = answering(status(429, { "retry-after": "120" }), status(200));
+    expect((await client.listThings(late.config)).status).toBe(429);
+    expect(late.sent).toHaveLength(1);
+  });
+
+  it("stops waiting when the call is aborted", async () => {
+    const { sent, config } = answering(status(503), status(200));
+    const controller = new AbortController();
+    const call = client.listThings(
+      { ...config, retry: { attempts: 1, delay: 60_000 } },
+      {},
+      { signal: controller.signal },
+    );
+    setTimeout(() => controller.abort(new Error("stopped")), 5);
+    await expect(call).rejects.toThrow("stopped");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("retries without validation too", async () => {
+    const bare: RetryClient = await generated(retryDocument, { includeClient: true, clientValidation: "none" });
+    const { sent, config } = answering(status(503), status(201));
+    expect((await bare.createPayment(config)).status).toBe(201);
+    expect(sent[1]!["idempotency-key"]).toBe(sent[0]!["idempotency-key"]!);
+  });
+});

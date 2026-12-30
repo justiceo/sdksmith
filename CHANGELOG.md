@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
+## 0.14.0
+
+### Added
+
+- The generated client takes `retry`, in the config or for one call: it then sends a request again after a `429`, `502`, `503` or `504` or no response, waits as `Retry-After` says, and repeats only what is safe to repeat. An operation that declares an `Idempotency-Key` header gets one key for all its attempts. Without `retry` nothing changes. See [Retries](README.md#retries).
+- Operation metadata has `idempotencyKey: true` for an operation that declares an `Idempotency-Key` header.
+
 ## 0.13.0
 
 ### Added
