@@ -133,10 +133,12 @@ type ServerPrincipal<V> = V extends (...args: never[]) => ServerAwaitable<infer 
 type ServerRequirementAuth<R, V> = { [K in keyof R & string]: K extends keyof V ? ServerPrincipal<V[K]> : unknown };
 /** The principals an operation's handler gets, one alternative of its `security` at a time; {} when it is public. */
 export type ServerAuth<Op, V> = Op extends { security: readonly (infer R)[] } ? (R extends unknown ? ServerRequirementAuth<R, V> : never) : {};
+// Undefined only when every scheme of the requirement may name nobody.
+type ServerFirstNamed<A> = [{ [K in keyof A]: undefined extends A[K] ? never : K }[keyof A]] extends [never] ? A[keyof A] : Exclude<A[keyof A], undefined>;
 /**
  * Whom an operation's handler is called for: the principal of the scheme that accepted the request, whichever it was,
- * and undefined for an anonymous request. Where one requirement combines schemes it is that of the first one, and
- * `auth` has the others.
+ * and undefined for an anonymous request. Where one requirement combines schemes it is the first principal that is
+ * not undefined, so a scheme that names nobody, such as a captcha, is passed over. `auth` has them all.
  */
 export type ServerPrincipalOf<Op, V> = Op extends { security: readonly (infer R)[] }
   ? [R] extends [never]
@@ -144,7 +146,7 @@ export type ServerPrincipalOf<Op, V> = Op extends { security: readonly (infer R)
     : R extends unknown
       ? [keyof R] extends [never]
         ? undefined
-        : ServerRequirementAuth<R, V>[keyof R & string]
+        : ServerFirstNamed<ServerRequirementAuth<R, V>>
       : never
   : undefined;
 
@@ -486,7 +488,7 @@ function serverFlatInput(match: { params: unknown; query: unknown; body: unknown
 
 // Schemes are checked in the order of their requirement, and so is `auth` filled.
 function serverFirstPrincipal(auth: Record<string, unknown>): unknown {
-  return Object.values(auth)[0];
+  return Object.values(auth).find((principal) => principal !== undefined);
 }
 
 function serverRequiresAuth({ security = [] }: ServerOperationShape): boolean {

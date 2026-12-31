@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 This project follows semantic versioning. Patch releases contain compatible bug fixes, minor releases add compatible functionality, and major releases may include breaking API or generated-output changes.
 
+## 0.14.1
+
+### Fixed
+
+- Where one security requirement combines schemes, `principal` is the first one that is not `undefined`, in handlers, in hooks and in their types. It was the principal of the first scheme, so a signed-in user listed after a scheme that names nobody, such as a captcha, was lost. Regenerate committed output.
+
 ## 0.14.0
 
 ### Added

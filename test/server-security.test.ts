@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { convertOpenApiToZod } from "../src/index.js";
 import { loadOpenApiDocument } from "../src/loader.js";
-import { generated } from "./generated.js";
+import { compileGenerated, generated } from "./generated.js";
 
 const execFileAsync = promisify(execFile);
 const generatedDir = join(process.cwd(), `.generated-security-${process.pid}`);
@@ -292,42 +292,76 @@ describe("generated server security", () => {
     ]);
   });
 
-  it("gives the first scheme's principal where one requirement combines schemes", async () => {
-    const api = await generated(
-      {
-        openapi: "3.1.0",
-        info: { title: "t", version: "1" },
-        paths: {
-          "/a": {
-            get: {
-              operationId: "a",
-              security: [{ key: [], login: [] }],
-              responses: { "204": { description: "" } },
-            },
-          },
-        },
-        components: {
-          securitySchemes: {
-            login: { type: "http", scheme: "basic" },
-            key: { type: "apiKey", in: "header", name: "X-Key" },
-          },
-        },
-      },
-      { includeServer: true },
-    );
-    const seen: unknown[] = [];
-    const target = api.createServer({
-      security: { login: () => api.accept("user"), key: () => api.accept("service") },
-      handlers: {
-        a: (_input: Input, { principal, auth }: HandlerContext) => {
-          seen.push(principal, auth);
-        },
+  it("gives the first principal that names someone where one requirement combines schemes", async () => {
+    const operation = (operationId: string, ...schemes: string[]) => ({
+      get: {
+        operationId,
+        security: [Object.fromEntries(schemes.map((scheme) => [scheme, []]))],
+        responses: { "204": { description: "" } },
       },
     });
+    const document = {
+      openapi: "3.1.0",
+      info: { title: "t", version: "1" },
+      paths: {
+        "/a": operation("a", "key", "login"),
+        "/b": operation("b", "captcha", "login"),
+        "/c": operation("c", "captcha"),
+      },
+      components: {
+        securitySchemes: {
+          login: { type: "http", scheme: "basic" },
+          key: { type: "apiKey", in: "header", name: "X-Key" },
+          captcha: { type: "apiKey", in: "header", name: "X-Captcha" },
+        },
+      },
+    };
+    const api = await generated(document, { includeServer: true });
+    const seen: unknown[] = [];
+    const see = (_input: Input, { principal, auth }: HandlerContext) => {
+      seen.push(principal, auth);
+    };
+    const target = api.createServer({
+      security: {
+        login: () => api.accept("user"),
+        key: () => api.accept("service"),
+        captcha: () => api.accept(undefined),
+      },
+      handlers: { a: see, b: see, c: see },
+    });
 
-    expect((await call(target, "/a")).status).toBe(204);
-    expect(seen).toEqual(["service", { key: "service", login: "user" }]);
-  });
+    for (const path of ["/a", "/b", "/c"]) {
+      expect((await call(target, path)).status).toBe(204);
+    }
+    expect(seen).toEqual([
+      "service",
+      { key: "service", login: "user" },
+      "user",
+      { captcha: undefined, login: "user" },
+      undefined,
+      { captcha: undefined },
+    ]);
+
+    await compileGenerated(
+      document,
+      { includeServer: true },
+      `import { accept, type ServerHandlers, type ServerSecurity } from "./api/server";
+const security = {
+  login: () => accept({ userId: "u" }),
+  key: () => accept({ service: "s" }),
+  captcha: () => accept(undefined),
+} satisfies ServerSecurity;
+export const handlers: ServerHandlers<unknown, typeof security> = {
+  a: (_input, { principal }) => void ("userId" in principal ? principal.userId : principal.service),
+  b: (_input, { principal }) => void principal.userId,
+  c: (_input, { principal }) => {
+    const nobody: undefined = principal;
+    return nobody;
+  },
+};
+`,
+    );
+  }, 30000);
 
   it("carries credentials through inject()", async () => {
     const status = async (overrides?: Record<string, unknown>) => (await server().inject("itemGet", overrides)).status;
